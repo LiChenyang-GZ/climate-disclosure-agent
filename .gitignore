@@ -20,3 +20,6 @@ evals/out/
 
 # Personal Claude Code overrides
 .claude/settings.local.json
+
+# Local API uploads (CDA_UPLOAD_DIR=uploads in .env.example)
+/uploads/
