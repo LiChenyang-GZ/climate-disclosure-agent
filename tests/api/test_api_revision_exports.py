@@ -76,7 +76,10 @@ async def test_markdown_report_golden(monkeypatch, final):
     )
     expected = Path(__file__).with_name("report.md").read_text(encoding="utf-8")
     if final:
-        expected = expected.replace("**Status:** Draft", "**Status:** Final")
+        # Final reports carry the disclaimer but no draft notice (PRD 6.6).
+        expected = expected.removeprefix("DRAFT\n\n").replace(
+            "**Status:** Draft", "**Status:** Final"
+        )
     assert response.body.decode() == expected
 
 

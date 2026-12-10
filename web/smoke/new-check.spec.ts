@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
@@ -54,6 +55,30 @@ test("fake model: start a check from the pack page and watch it finish", async (
   // Once the run has ended, the pack accepts a new check.
   await page.getByRole("link", { name: "Back to pack" }).click();
   await expect(page.getByRole("button", { name: "New check" })).toBeEnabled();
+});
+
+test("fake model: the report shows the run and every export downloads (U4)", async ({ page }) => {
+  const company = await parsedPack(page);
+  await startCheck(page, ["G1", "M1", "M3"]);
+  await expect(page.getByText("Check complete.")).toBeVisible({ timeout: 120_000 });
+  await page.getByRole("link", { name: "Open the report" }).click();
+  await expect(page.getByRole("heading", { name: "Report" })).toBeVisible();
+  await expect(page.getByTestId("report-company")).toContainText(`${company} · FY2026`);
+  await expect(page.getByTestId("report-status")).toHaveText(/^(Final|Draft.*)$/);
+  await expect(page.getByTestId("disclaimer")).toContainText("is not a compliance conclusion");
+  await expect(page.getByTestId("report-row")).toHaveCount(3);
+  await expect(page.locator("dl")).toContainText("Sarah Chen");
+  await expect(page.locator("dl")).toContainText("2026.10.2");
+  for (const [label, ext] of [["Markdown", "md"], ["JSON", "json"], ["CSV", "csv"]]) {
+    await page.getByRole("button", { name: "Export" }).click();
+    const download = page.waitForEvent("download");
+    await page.getByRole("menuitem", { name: label }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(`report.${ext}`);
+    const text = await readFile(await file.path(), "utf-8");
+    expect(text).toContain("is not a compliance conclusion");
+    if (ext === "json") expect(JSON.parse(text).findings).toHaveLength(3);
+  }
 });
 
 test("rejected key: the run fails with the API key message", async ({ page }) => {

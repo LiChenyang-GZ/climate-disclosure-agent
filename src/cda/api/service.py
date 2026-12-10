@@ -574,18 +574,32 @@ async def get_run(conn: AsyncConnection, actor: dict[str, Any], rid: UUID) -> di
         .mappings()
         .one()
     )
+    creator = (
+        (
+            await conn.execute(
+                select(User.handle, User.display_name).where(User.id == row["created_by"])
+            )
+        )
+        .mappings()
+        .first()
+    )
+    model = ModelTable.load().root.get(row["model_key"])
     return {
         **row,
         **dict(totals),
         "counts": {c["status"]: c["count"] for c in counts},
         "timings": {"started_at": row["started_at"], "finished_at": row["finished_at"]},
+        # U4: report header facts.
+        "created_by_handle": creator["handle"] if creator else None,
+        "created_by_name": creator["display_name"] if creator else None,
+        "model": model.model if model else None,
     }
 
 
 async def finding_rows(
     conn: AsyncConnection, actor: dict[str, Any], rid: UUID
 ) -> list[dict[str, Any]]:
-    await visible_run(conn, actor, rid)
+    run = await visible_run(conn, actor, rid)
     evidence_count = (
         select(func.count())
         .select_from(Evidence)
@@ -612,7 +626,11 @@ async def finding_rows(
     )
     by_check = {row["check_id"]: dict(row) for row in rows}
     result = []
+    selected = set(run["check_ids"]) if run["check_ids"] else None
     for check in default_check_set().checks:
+        # U4: a run over a subset of checks reports only those checks.
+        if selected is not None and check.id not in selected:
+            continue
         row = by_check.get(check.id)
         if row is None:
             result.append(
@@ -620,6 +638,7 @@ async def finding_rows(
                     "id": None,
                     "check_id": check.id,
                     "title": check.title,
+                    "source": check.source.standard,
                     "status": "not_checked",
                     "confidence": None,
                     "needs_review_reason": None,
@@ -632,6 +651,7 @@ async def finding_rows(
             )
         else:
             row["title"] = check.title
+            row["source"] = check.source.standard
             row["review_state"] = "reviewed" if row.pop("reviewed") else "none"
             result.append(row)
     return result
