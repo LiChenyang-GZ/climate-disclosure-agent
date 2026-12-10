@@ -16,6 +16,12 @@ from cda.api.routes.findings import finding_detail, finding_rows
 from cda.api.service import page_ranges, unreadable_pages
 from cda.llm.cost import ModelTable
 
+# PRD 6.6: shown on the report page and carried by every export.
+DISCLAIMER = (
+    "Climate Disclosure Agent locates evidence to support review. "
+    "'No evidence found' is not a compliance conclusion."
+)
+
 _ESCAPE = re.compile(r"([\\`*_{}\[\]()#+\-.!|<>])")
 
 
@@ -51,6 +57,21 @@ def status_cell(row: dict[str, Any]) -> str:
     return label
 
 
+def awaiting_review(rows: list[dict[str, Any]]) -> int:
+    """Findings a reviewer still has to look at: the rule that keeps a run from Final."""
+    return sum(
+        1 for r in rows if r["status"] == "needs_review" and r.get("review_state") != "reviewed"
+    )
+
+
+def draft_notice(final: bool, pending: int) -> str | None:
+    if final:
+        return None
+    if pending == 0:
+        return "DRAFT"
+    return f"DRAFT \u00b7 {pending} item{'' if pending == 1 else 's'} awaiting review"
+
+
 def csv_cell(value: object) -> str:
     value = str(value)
     return "'" + value if value.startswith(("=", "+", "-", "@", "\t", "\r")) else value
@@ -60,15 +81,20 @@ async def export_response(
     conn: Conn, actor: Actor, run: dict[str, Any], format: Literal["md", "json", "csv"]
 ) -> Response:
     pack = await deps.visible_pack(conn, actor, run["pack_id"])
-    header = {
-        key: run[key] for key in ("method", "model_key", "prompt_sha256", "check_set_version")
-    }
+    rows = await finding_rows(conn, actor, run["id"])
+    final = run["status"] == "final"
+    pending = awaiting_review(rows)
+    notice = draft_notice(final, pending)
+    header: dict[str, Any] = {"notice": notice, "disclaimer": DISCLAIMER}
+    header.update(
+        {key: run[key] for key in ("method", "model_key", "prompt_sha256", "check_set_version")}
+    )
     header.update(
         company=pack["company"],
         reporting_year=pack["reporting_year"],
-        status="Final" if run["status"] == "final" else "Draft",
+        status="Final" if final else "Draft",
+        awaiting_review=pending,
     )
-    rows = await finding_rows(conn, actor, run["id"])
     review_cells = {}
     for row in rows:
         if row["id"]:
@@ -91,13 +117,15 @@ async def export_response(
     if format == "md":
         model = ModelTable.load()[run["model_key"]].model
         content = (
-            f"# Climate disclosure evidence report \u2014 {markdown(pack['company'])} "
+            (f"{notice}\n\n" if notice else "")
+            + f"# Climate disclosure evidence report \u2014 {markdown(pack['company'])} "
             f"{pack['reporting_year']}\n"
             f"**Status:** {header['status']} \u00b7 **Method:** {run['method']} \u00b7 "
             f"**Model:** {run['model_key']} ({model}) \u00b7 "
             f"**Check set:** {run['check_set_version']} \u00b7 "
             f"**Prompt:** {run['prompt_sha256'][:12]} \u00b7 **Exported:** {date.today().isoformat()}\n"
             f"{settings_line(run)}\n"
+            f"_{DISCLAIMER}_\n"
             + "".join(
                 # D92: say which pages could not be read at all.
                 f"Pages with no readable text in {markdown(d['document'])}: "
@@ -131,6 +159,8 @@ async def export_response(
     writer = csv.writer(output)
     writer.writerow(["field", "value"])
     for key, value in header.items():
+        if value is None:
+            continue
         writer.writerow([csv_cell(key), csv_cell(value)])
     keys = [
         "check_id",

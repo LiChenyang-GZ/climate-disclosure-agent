@@ -165,14 +165,47 @@ export interface RunDetail {
   error_message: string | null;
   check_ids: string[] | null;
   skipped_documents: { id: string; filename: string }[];
+  /** U4 report header; optional so older mocks and responses still render. */
+  check_set_version?: string;
+  created_by_handle?: string | null;
+  created_by_name?: string | null;
+  model?: string | null;
 }
 
 export interface FindingRow {
   id: string | null;
   check_id: string;
   title: string;
+  /** May hold a status this UI does not know yet; label it with `findingLabel`. */
   status: FindingStatus;
   needs_review_reason: string | null;
+  /** U4 report columns. */
+  source?: string;
+  proposed_status?: FindingStatus | null;
+  relief_applied?: boolean;
+  evidence_count?: number;
+  review_state?: "none" | "reviewed";
+}
+
+/** GET /runs/{id}/salesforce/cases (D85): eligible findings and whether a push can run. */
+export interface SalesforceCase {
+  finding_id: string;
+  check_id: string;
+  status: FindingStatus;
+  case_id: string | null;
+  case_number: string | null;
+  case_url: string | null;
+}
+
+export interface SalesforceCases {
+  ready: boolean;
+  reason: "not_configured" | "not_linked" | "nothing_to_send" | null;
+  findings: SalesforceCase[];
+}
+
+export interface SalesforcePushResult extends SalesforceCase {
+  result: "created" | "exists" | "failed";
+  error: { code: string; message: string } | null;
 }
 
 // OneDrive / SharePoint (X2, D84).
