@@ -131,9 +131,10 @@ Decided with Christy on 17 Dec (D93–D97, design §16). Codex (`gpt-6.3-astra`,
 | T36 | Elements per present-shape check, element answers in `submit_finding` (methods A, B, C, LC), decision table in code, per-element reliefs and preconditions, storage and API / exports / UI; element-level answer-key format | T35 | strict | D94 |
 | T38 | Layer 2 (method S) for A1–A3: term lists, full-pack candidate scan, batched classification, A2 pairing, candidate cap and counts; `run_eval` method S | T35 | strict | D95 |
 | T43 | Wattlebrook: 3–5 cases per failure mode, G2 ambiguity removed, 2–3 unambiguous absent elements; element-level answer key | T36 | normal | D96 |
+| T44 | Shortening keeps `read_unit` text; only old search and inventory results are shortened; summary lists units already read | T30, T32 | strict | D59, D98 |
 | T37 | Evaluation v2: element evidence location, false present vs miss, deletion test, failure-mode breakdown, candidate recall, Hypothesis quote invariant, memorisation test, paired comparison | T36, T38, T43 | normal | D96 |
 
-Order: T35 → (T36 ∥ T38) → T43 → T37. After T37: agent coverage by result location and search totals / page-range search (strict, note 13 items 2, 16, 17), then T39–T42 from the owner's plan.
+Order: T44 (fix found in the 17 Dec T30 run, in parallel with T35); T35 → (T36 ∥ T38) → T43 → T37. After T37: agent coverage by result location and search totals / page-range search (strict, note 13 items 2, 16, 17), then T39–T42 from the owner's plan.
 
 ## Estimated OpenAI spend (Phase 1 coding)
 

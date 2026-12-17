@@ -2,7 +2,7 @@
 
 This is the source of truth for **how** the system is built. `01-requirements.md` says what it does; `03-tasks.md` says in what order it is built. If code and this file disagree, raise it in the PR — do not silently pick one.
 
-Decisions are numbered **D1–D97**. Task specs cite them by number (e.g. "follow D35, D58").
+Decisions are numbered **D1–D98**. Task specs cite them by number (e.g. "follow D35, D58").
 
 ## 1. Tech stack
 
@@ -160,7 +160,7 @@ build_prompt → call_model → (tool call?) ─yes→ run_tool → update_state
                                                          └ (fail, second time) → Needs review
 ```
 
-- **State** (D59): `queries_done`, `documents_covered`, `candidate_units`, `open_aspects`, `step`, `tokens`. The short state summary goes into every prompt; old tool results may be truncated.
+- **State** (D59): `queries_done`, `documents_covered`, `candidate_units`, `open_aspects`, `step`, `tokens`. The short state summary goes into every prompt; old search results are shortened in the prompt, `read_unit` results are kept in full (D59, D98).
 - **Guards**: step cap 20, token cap 300k per check (D15, D22, D79; both raised on 27 Oct after the QBE runs); repeated identical normalised query is rejected with a `bad_args` envelope; budget pre-deducted before each model call — if the run budget would be exceeded, stop and mark remaining checks `Not checked`.
 - **`submit_finding`** args (Pydantic, strict schema, D12, D47): `status`, `rationale`, `missing_aspects[]`, `relief_applied: bool`, `evidence[] {unit_id, quote, role}`, `facts[] {name, value, unit, scope, year, unit_id}`. Invalid JSON → one retry with the validation error, then `Error`. A fact whose `unit_id` is not in `evidence[]` is dropped and the finding kept (27 Oct: this rule rejected whole findings in 11 of 14 `invalid_output` errors on the dev set); a `no_evidence_found` finding with facts is still invalid.
 - **Verification** (D17 option A, T10): each quote must appear verbatim in the cited unit after whitespace normalisation; a quote may span the cited unit and the next unit (page breaks); the unit must belong to the run's pack and be visible to the user.
@@ -334,6 +334,7 @@ Full reasoning (Chinese) is in the owner's notes; this is the binding summary.
 | 95 | Layer 2 (method S) for A1–A3: a versioned term list per check; code scans every unit of every part and the model classifies the candidates in batches; status per D93; the report states candidates found and classified; candidate recall is measured. S is compared with A/B/C/LC on A1–A3 and is the product default there. Routing of layers 1 and 3 is deferred until a baseline exists on the new metrics; agent coverage by result location (note 13, item 17) follows later as a strict task (Christy, 17 Dec) |
 | 96 | Evaluation v2: element-level evidence location (page and unit hit) is the main metric; status agreement is secondary and always shown next to the always-found baseline; evidence-deletion test (remove an element's reference units, expect a flip to absent or unclear); failure-mode breakdown with 3–5 synthetic cases per mode; false-present and miss reported separately; verification (quote found) and validation (evidence meets the element) reported separately; a Hypothesis invariant for quote verification; a memorisation test with no report; 3 repeats with paired per-cell comparison. Test set: 2 new unseen companies labelled after the elements are frozen; if not done by 7 Jan 2027, fall back to stating in the README that the old test set was seen while definitions changed (Christy, 17 Dec) |
 | 97 | Work plan from 17 Dec 2026: Codex (`gpt-6.3-astra`, reasoning `high`, ChatGPT login and credits) writes code and tests for T35–T38 and T43; the $100 OpenAI API credit (expires 7 Jan 2027) pays for evaluation runs only; paid runs and Codex only before 20 Dec or on 5–7 Jan (Christy, 17 Dec) |
+| 98 | When old tool results are shortened (D59, T30), `read_unit` results stay in full; only old search and inventory results are shortened, and the note no longer suggests reading again. The first real run of T30 (QBE, luna, 17 Dec) cut late-step prompts from about 23k to 8.5k tokens but sent 14 of 15 checks per method to the 20-step cap, with about 40 % of `read_unit` calls re-reading units already read (T44) |
 
 ## 16. Check shapes, elements, layer 2 and evaluation v2 (D93–D97)
 
