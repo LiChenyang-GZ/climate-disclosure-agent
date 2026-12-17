@@ -5,14 +5,13 @@ from decimal import Decimal
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
 from sqlalchemy import func, insert, select, text
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import Select
 
-from cda.agent.prompts import prompt_sha256
 from cda.agent.run_settings import RunSettings
 from cda.api.errors import APIError, run_errors
 from cda.checks.loader import default_check_set
@@ -36,6 +35,7 @@ from cda.db.models import (
     User,
 )
 from cda.llm.cost import ModelTable
+from cda.methods.scan import run_prompt_sha256
 from cda.tools.permissions import visible_pack_clause
 
 
@@ -114,17 +114,23 @@ async def audit(
 
 class RunInput(BaseModel):
     pack_id: UUID
-    method: Literal["A", "B", "C"]
+    method: Literal["A", "B", "C", "S"]
     model_key: str
     budget_usd: Decimal = Field(
         default=Decimal("2.0"), gt=0, le=10, decimal_places=6, allow_inf_nan=False
     )
     # D83: a subset of the check set; None runs every check.
-    check_ids: list[str] | None = None
+    check_ids: list[str] | None = Field(default=None, validate_default=True)
 
     @field_validator("check_ids")
     @classmethod
-    def known_checks(cls, value: list[str] | None) -> list[str] | None:
+    def known_checks(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        if info.data.get("method") == "S":
+            allowed = set(default_check_set().scan_ids())
+            if not value or not set(value) <= allowed:
+                raise APIError(
+                    422, "method_not_supported", "Select only absent or every checks for method S"
+                )
         if value is None:
             return None
         known = [c.id for c in default_check_set().checks]
@@ -488,7 +494,7 @@ async def create_run(
                     skipped_documents=skipped,
                     status="queued",
                     check_set_version=checks.version,
-                    prompt_sha256=prompt_sha256(),
+                    prompt_sha256=run_prompt_sha256(body.method),
                     created_by=actor["id"],
                     idempotency_key=idempotency_key,
                     # D87: a queued run already says what it will run with.
@@ -515,6 +521,7 @@ _ESTIMATE_TOKENS = {
     "A": ((40_000, 1_500), (300_000, 10_000)),
     "B": ((8_000, 800), (20_000, 2_000)),
     "C": ((40_000, 1_500), (300_000, 10_000)),
+    "S": ((8_000, 800), (400_000, 40_000)),
 }
 
 
@@ -532,7 +539,7 @@ def run_options() -> dict[str, Any]:
     return {
         "checks": [{"id": c.id, "title": c.title} for c in default_check_set().checks],
         "models": [{"key": key, "model": m.model} for key, m in models.items()],
-        "methods": ["A", "B", "C"],
+        "methods": list(_ESTIMATE_TOKENS),
         "estimate_per_check_usd": estimates,
         "max_budget_usd": 10,
     }

@@ -14,7 +14,6 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from cda.agent.checkpoint import open_checkpointer
-from cda.agent.prompts import prompt_sha256
 from cda.agent.run_graph import RunDeps, run_run
 from cda.checks.loader import load_check_set
 from cda.db.models import (
@@ -30,10 +29,12 @@ from cda.db.models import (
     Unit,
     User,
 )
+from cda.eval.pack import ingest_pack
 from cda.indexing.embed import HashEmbedder
 from cda.llm.cost import ModelTable
-from cda.llm.fake import FakeLLM, FakeTurn
+from cda.llm.fake import DemoFakeLLM, FakeLLM, FakeTurn
 from cda.llm.types import Usage
+from cda.methods.scan import run_prompt_sha256, scan_prompt_sha256
 from cda.runner import replay as replay_cli
 from cda.runner.replay import ReplayRefused, replay_run
 
@@ -135,15 +136,26 @@ async def env(pg_url):
 
     async def record(method):
         rid = uuid4()
+        models = ModelTable.load()
+        if method == "S":
+            pack_id = await ingest_pack(
+                engine,
+                "data/synthetic/wattlebrook",
+                user_handle="replayer",
+                embedder=HashEmbedder(),
+            )
+        else:
+            pack_id = pack
         async with engine.begin() as c:
             await c.execute(
                 insert(Run).values(
                     id=rid,
-                    pack_id=pack,
+                    pack_id=pack_id,
                     method=method,
+                    check_ids=["A1", "A2", "A3"] if method == "S" else None,
                     model_key="sol",
                     check_set_version=cs.version,
-                    prompt_sha256=prompt_sha256(),
+                    prompt_sha256=run_prompt_sha256(method),
                     budget_usd=100,
                     status="queued",
                     idempotency_key=str(rid),
@@ -152,8 +164,8 @@ async def env(pg_url):
                 )
             )
         deps = RunDeps(
-            llm=Scripted(unit, method),
-            models=ModelTable.load(),
+            llm=DemoFakeLLM(models) if method == "S" else Scripted(unit, method),
+            models=models,
             embedder=HashEmbedder(),
             checkpointer=saver,
         )
@@ -254,6 +266,32 @@ async def test_replay_matches_recording(env, method):
     for key in ("pack_id", "method", "model_key", "budget_usd", "settings", "check_set_version"):
         assert replayed["run"][key] == source["run"][key]
     assert report.status == replayed["run"]["status"]
+
+
+async def test_replay_wattlebrook_scan(env):
+    rid = await env["record"]("S")
+    source = await summary(env["engine"], rid)
+    assert {cid: f[0] for cid, f in source["findings"].items()} == {
+        "A1": "no_issue_found",
+        "A2": "not_applicable",
+        "A3": "no_issue_found",
+    }
+    report = await replay(env, rid)
+    replayed = await summary(env["engine"], report.run_id)
+    assert report.misses == 0 and report.differences == []
+    assert replayed["findings"] == source["findings"]
+    assert replayed["calls"] == source["calls"] == 3
+
+
+async def test_refuses_changed_scan_prompt(env, tmp_path):
+    rid = await env["record"]("S")
+    (tmp_path / "scan_check.md").write_text("Earlier scan instructions", encoding="utf-8")
+    async with env["engine"].begin() as c:
+        await c.execute(
+            update(Run).where(Run.id == rid).values(prompt_sha256=scan_prompt_sha256(tmp_path))
+        )
+    with pytest.raises(ReplayRefused, match="different check set / prompts"):
+        await replay(env, rid)
 
 
 async def test_changed_tool_result_is_a_miss(env):

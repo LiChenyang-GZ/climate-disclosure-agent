@@ -11,7 +11,7 @@ DOCUMENT_KINDS: tuple[str, ...] = get_args(DocumentKind)
 UnitKind = Literal["paragraph", "table_row", "section", "table"]
 UNIT_KINDS: tuple[str, ...] = get_args(UnitKind)
 
-RunMethod = Literal["A", "B", "C", "LC"]
+RunMethod = Literal["A", "B", "C", "LC", "S"]
 RUN_METHODS: tuple[str, ...] = get_args(RunMethod)
 
 RunStatus = Literal["queued", "running", "waiting_review", "final", "cancelled", "failed"]

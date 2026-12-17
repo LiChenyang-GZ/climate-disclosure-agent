@@ -59,6 +59,7 @@ class Check(FrozenModel):
     id: str = Field(pattern=r"^[GSRMA][0-9]$")
     title: str
     shape: Literal["present", "absent", "every"]
+    terms: list[str] = Field(default_factory=list)
     precondition: str | None = None
     pillar: Pillar
     source: Source
@@ -79,6 +80,10 @@ class Check(FrozenModel):
             raise ValueError("Only every checks may have a precondition")
         if self.shape == "absent" and (self.allowed_reliefs or self.facts):
             raise ValueError("Absent checks cannot have allowed_reliefs or facts")
+        if self.shape == "present" and self.terms:
+            raise ValueError("Present checks cannot have terms")
+        if self.shape != "present" and len(self.terms) < 5:
+            raise ValueError("Absent and every checks require at least five terms")
         return self
 
     def allows_status(self, status: str) -> bool:
@@ -128,6 +133,9 @@ class CheckSet(FrozenModel):
 
     def ids(self) -> list[str]:
         return [check.id for check in self.checks]
+
+    def scan_ids(self) -> list[str]:
+        return [check.id for check in self.checks if check.shape in ("absent", "every")]
 
     def min_searches_for(self, check_id: str) -> int:
         check = self.get(check_id)

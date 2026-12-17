@@ -29,7 +29,7 @@ def test_packaged_check_set_loads_with_raw_file_hash() -> None:
 
     assert len(check_set.checks) == 15
     assert check_set.ids() == list(REQUIRED_CHECK_IDS)
-    assert check_set.version == "2026.12.1"
+    assert check_set.version == "2026.12.2"
     assert len(check_set.sha256) == 64
     assert check_set.sha256 == hashlib.sha256(CHECKS_PATH.read_bytes()).hexdigest()
 
@@ -173,11 +173,107 @@ def test_missing_file_error_names_path(tmp_path: Path) -> None:
 
 def test_changing_file_content_changes_sha256(tmp_path: Path) -> None:
     raw = CHECKS_PATH.read_bytes()
-    changed = raw.replace(b"2026.12.1", b"2026.12.2", 1)
+    changed = raw.replace(b"2026.12.2", b"2026.12.3", 1)
     path = tmp_path / "checks.yaml"
     path.write_bytes(changed)
 
     assert load_check_set(path).sha256 != load_check_set().sha256
+
+
+def test_scan_terms():
+    expected = {
+        "A1": [
+            "disclaim*",
+            "rely",
+            "relied",
+            "reliance",
+            "undue reliance",
+            "no responsibility",
+            "not responsible",
+            "accept no",
+            "accepts no",
+            "does not accept",
+            "no liability",
+            "warranty",
+            "warranties",
+            "no guarantee",
+            "not a guarantee",
+            "not guarantee*",
+            "representation",
+            "representations",
+            "forward-looking",
+            "forward looking",
+            "no assurance",
+            "accuracy or completeness",
+            "completeness or accuracy",
+            "important notice",
+            "investment decision*",
+            "errors or omissions",
+            "read in conjunction",
+        ],
+        "A2": [
+            "flood*",
+            "bushfire*",
+            "wildfire*",
+            "storm*",
+            "cyclone*",
+            "hail*",
+            "drought*",
+            "heatwave*",
+            "weather",
+            "climate event*",
+            "extreme weather",
+            "severe weather",
+            "weather event*",
+            "weather-related",
+            "natural peril*",
+            "natural hazard*",
+            "natural catastrophe*",
+            "catastrophe claims",
+            "catastrophe losses",
+            "catastrophe experience",
+            "east coast low",
+            "inundation",
+            "emergency assistance",
+            "tropical",
+        ],
+        "A3": [
+            "refer*",
+            "see page*",
+            "see section*",
+            "see note*",
+            "see paragraph*",
+            "see the",
+            "set out in",
+            "outlined in",
+            "described in",
+            "detailed in",
+            "provided within",
+            "provided in",
+            "further information",
+            "available at",
+            "available on",
+            "www.",
+            "http",
+            "website",
+            "incorporated by reference",
+            "cross-reference*",
+            "included in",
+            "published on",
+            "appendix",
+        ],
+    }
+    for check in load_check_set().checks:
+        assert check.terms == expected.get(check.id, [])
+
+
+@pytest.mark.parametrize("cid, count", [("A1", 4), ("A2", 4), ("A3", 4), ("G1", 1)])
+def test_invalid_scan_terms(cid, count):
+    from pydantic import ValidationError
+
+    check = load_check_set().get(cid)
+    with pytest.raises(ValidationError, match="terms"):
+        type(check).model_validate({**check.model_dump(), "terms": [str(i) for i in range(count)]})
 
 
 def test_check_shapes():

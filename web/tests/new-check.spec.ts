@@ -78,6 +78,25 @@ test.describe("New check button (PRD 6.3)", () => {
 });
 
 test.describe("New check dialog (PRD 6.4, 9.1 #4)", () => {
+  test("S only submits scan checks and appears in the run header", async ({ page }) => {
+    let body;
+    await openPack(page, {}, {
+      "GET /run-options": () => ({ json: { ...RUN_OPTIONS, methods: ["A", "B", "C", "S"] } }),
+      "POST /runs": (_u, route) => {
+        body = route.request().postDataJSON();
+        return { status: 202, json: runDetail({ method: "S" }) };
+      },
+      "GET /runs/run-1": () => ({ json: runDetail({ method: "S", status: "queued" }) }),
+    });
+    const dialog = await openDialog(page);
+    await dialog.getByLabel("Retrieval strategy").selectOption("S");
+    await expect(dialog.getByLabel("All (3)")).toBeChecked();
+    await expect(dialog.getByLabel(/^G1 /)).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Start check" }).click();
+    await expect(page.getByText(/Candidate scan/)).toBeVisible();
+    expect(body).toMatchObject({ method: "S", check_ids: ["A1", "A2", "A3"] });
+  });
+
   test("defaults and estimate", async ({ page }) => {
     await openPack(page);
     const dialog = await openDialog(page);

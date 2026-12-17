@@ -375,7 +375,7 @@ Decided with Christy on 17 Dec 2026 (design discussion of notes 13, 14 and 16). 
   - A1: does this disclaimer apply to the sustainability report; is it type (1) "do not rely", type (2) "no responsibility or warranty for accuracy", or acceptable.
   - A2: is this a financial effect of a weather or physical climate event; if yes, the matching physical risk is looked up in the sustainability part.
   - A3: is this a cross-reference for mandatory information; does it name the document and section or page; is the target entity-published.
-- Status per §16.1. The finding states "N candidates found, N classified"; a per-check candidate cap (default 200) applies, and hitting it is stated, never silent.
+- Status per §16.1. The finding states "N candidates found, N classified"; a per-check candidate cap (default 400; the largest real count on 17 Dec was 257, CBA A3) applies, and hitting it is stated, never silent.
 - Evaluation reports candidate recall: the share of reference evidence units that were candidates; a low value means the term list needs more words.
 - S is a fifth method in `run_eval`, used for A1–A3 only and compared with A, B, C and LC there; the product default for A1–A3 is S.
 - Layer 1 (LC for in-section present checks) and layer 3 (agent for cross-document or unclear cases) are not routed automatically until a baseline on the new metrics exists. Agent coverage counted by where results landed, search totals and page-range search (note 13, items 2, 16, 17) follow as strict tasks after T37.

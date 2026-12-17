@@ -269,6 +269,43 @@ async def test_reuse_is_per_embedder(env):
     assert other != first
 
 
+async def test_eval_scan(env, monkeypatch, tmp_path):
+    from cda.db.models import Finding
+    from cda.eval import run_eval
+    from cda.llm.fake import DemoFakeLLM
+
+    engine, *_, url = env
+    monkeypatch.setenv("CDA_DATABASE_URL", url)
+    monkeypatch.setattr(run_eval, "make_llm", DemoFakeLLM)
+    args = run_eval.parser().parse_args(
+        [
+            "--pack",
+            str(PACK),
+            "--methods",
+            "S",
+            "--repeats",
+            "1",
+            "--out",
+            str(tmp_path),
+            "--embedder",
+            "hash",
+        ]
+    )
+    results = await run_eval.evaluate(args)
+    score = results["methods"]["S"][0]
+    assert score["not_checked_count"] == score["error_count"] == 0
+    async with engine.connect() as conn:
+        ids = await conn.scalars(select(Finding.check_id).where(Finding.run_id == score["run_id"]))
+        assert set(ids) == set(score["scan"]) == {"A1", "A2", "A3"}
+    report = run_eval.render_report(results)
+    assert "Candidates | Classified | Capped" in report
+    for cid, counts in score["scan"].items():
+        n = counts["candidates"]
+        assert n == {"A1": 7, "A2": 4, "A3": 8}[cid]
+        assert counts["classified"] == n and not counts["capped"]
+        assert f"| {cid} | {n} | {n} | no |" in report
+
+
 async def test_run_eval_records_settings(env, monkeypatch, tmp_path):
     # D87: the flags a paid eval ran with are stored on each run and in the scored result.
     from cda.eval import run_eval

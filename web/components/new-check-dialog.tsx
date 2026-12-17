@@ -66,8 +66,10 @@ export function NewCheckDialog({ packId, onClose }: { packId: string; onClose: (
     };
   }
 
-  const checks = options?.checks ?? [];
-  const chosen = selected ?? [];
+  const checks = (options?.checks ?? []).filter(
+    (c) => method !== "S" || ["A1", "A2", "A3"].includes(c.id),
+  );
+  const chosen = checks.map((c) => c.id).filter((id) => selected?.includes(id));
   const max = options?.max_budget_usd ?? 10;
   const budgetProblem = budgetError(budget, max);
   const canStart = options !== null && chosen.length > 0 && !budgetProblem && !submitting;
@@ -86,7 +88,7 @@ export function NewCheckDialog({ packId, onClose }: { packId: string; onClose: (
     setSubmitting(true);
     setFailure(null);
     try {
-      const all = chosen.length === checks.length;
+      const all = method !== "S" && chosen.length === checks.length;
       const run = await api<RunDetail>("/runs", {
         method: "POST",
         headers: { "content-type": "application/json", "idempotency-key": key },
@@ -95,7 +97,7 @@ export function NewCheckDialog({ packId, onClose }: { packId: string; onClose: (
           method,
           model_key: model,
           budget_usd: Number(budget),
-          check_ids: all ? null : checks.map((c) => c.id).filter((id) => chosen.includes(id)),
+          check_ids: all ? null : chosen,
         }),
       });
       router.push(`/runs/${run.id}`);
@@ -180,7 +182,7 @@ export function NewCheckDialog({ packId, onClose }: { packId: string; onClose: (
             value={method}
             onChange={(event) => edit(setMethod)(event.target.value as Method)}
           >
-            {(options?.methods ?? (["A", "B", "C"] as Method[])).map((m) => (
+            {(options?.methods ?? (["A", "B", "C", "S"] as Method[])).map((m) => (
               <option key={m} value={m}>
                 {METHOD[m]}
               </option>
