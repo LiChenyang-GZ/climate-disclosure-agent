@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cda.agent.budget import Budget
 from cda.agent.finding import SubmitFinding
-from cda.agent.history import shorten_history, unit_ids_of
+from cda.agent.history import shorten_history, unit_ids_of, units_already_read
 from cda.agent.hooks import EventSink, noop_sink
 from cda.agent.nosevidence import accept
 from cda.agent.prompts import render
@@ -142,6 +142,8 @@ def build_graph(
             + ", ".join(f"{p}: {s.parts[p]}" for p in sorted(missing))
             + "; candidate unit ids: "
             + ", ".join(s.candidate_units[-20:])
+            + "; units already read: "
+            + ", ".join(units_already_read(s.history))
         )
         s.messages = [
             Message("system", system),
