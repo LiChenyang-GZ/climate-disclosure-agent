@@ -109,11 +109,36 @@ def test_shortened_search_counts_all_hits(tool, count):
     assert json.loads(shorten_history(history, 1)[1].content)["hits"] == count
 
 
-def test_shortened_inventory_omits_hits_and_uses_new_note():
-    inventory = found({"documents": [{"parts": []}]})
-    history = [*exchange(0, "list_documents", result=inventory), *exchange(1)]
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        found({"documents": [{"document_id": "d1", "parts": [{"part_id": "p1"}]}]}),
+        timeout(),
+    ],
+)
+def test_old_inventory_stays_byte_identical(inventory):
+    history = exchange(0, "list_documents", result=inventory)
+    for n in range(1, 5):
+        history += exchange(n)
+    out = shorten_history(history, 3)
+    assert out[1].content == inventory.model_dump_json()
+    assert "hits" not in json.loads(out[1].content)
+    assert json.loads(out[3].content)["shortened"]
+
+
+def test_inventory_does_not_displace_a_recent_search():
+    history = [
+        *exchange(0),
+        *exchange(1, "list_documents", result=found({"documents": []})),
+        *exchange(2),
+        *exchange(3),
+    ]
+    assert shorten_history(history, 3) == history
+
+
+def test_shortened_search_uses_new_note():
+    history = [*exchange(0), *exchange(1)]
     result = json.loads(shorten_history(history, 1)[1].content)
-    assert "hits" not in result
     assert (
         NOTE == "Older search result shortened. Units you opened with read_unit stay in full above."
     )

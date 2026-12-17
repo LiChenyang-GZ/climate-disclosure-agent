@@ -1,7 +1,8 @@
 """Shorten old searches in the prompt while preserving evidence (D15, D59, D98).
 
-keep_tool_results controls how many of the newest search or inventory results
-stay in full. Successful read_unit results are always kept.
+keep_tool_results controls how many of the newest searches and failed reads
+stay in full. All list_documents results and successful read_unit results stay
+in full so the model can still see document and part ids and the evidence it read.
 """
 
 import json
@@ -102,11 +103,13 @@ def units_already_read(history: list[Message]) -> list[str]:
 
 
 def shorten_history(history: list[Message], keep: int) -> list[Message]:
-    """Keep the newest `keep` search or inventory results and all successful reads in full."""
+    """Shorten only searches and failed reads older than the newest `keep` of those results."""
     if keep < 1:
         raise ValueError("keep must be at least 1")
     results = []
     for i, call in _tool_messages(history):
+        if call is not None and call.name == "list_documents":
+            continue
         result = _tool_result(history[i])
         if result is not None and not _successful_read(call, result):
             results.append((i, call, result))
