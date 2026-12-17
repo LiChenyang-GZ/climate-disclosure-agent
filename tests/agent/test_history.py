@@ -1,4 +1,4 @@
-"""T30: shorten old tool results in the prompt (D15, D59); s.history stays complete."""
+"""T30, T44: shorten old searches in the prompt while keeping evidence and history intact."""
 
 import copy
 import json
@@ -20,7 +20,7 @@ from cda.llm.cost import ModelTable, estimate_tokens
 from cda.llm.fake import FakeLLM, FakeTurn
 from cda.llm.types import Message, ToolCall, Usage
 from cda.tools.context import ToolContext
-from cda.tools.envelope import bad_args, found, not_found
+from cda.tools.envelope import bad_args, forbidden, found, not_found, timeout
 
 SECRET = "SECRET UNIT TEXT that must not survive shortening"
 
@@ -39,9 +39,9 @@ def exchange(n, tool="keyword_search", args=None, result=None):
     ]
 
 
-def six_results():
+def interleaved_results():
     history = []
-    for n in range(6):
+    for n in range(12):
         if n % 2:
             history += exchange(
                 n,
@@ -61,30 +61,89 @@ def six_results():
     return history
 
 
-def test_newest_three_unchanged_older_three_shortened():
-    history = six_results()
+def test_all_reads_and_newest_three_searches_unchanged():
+    history = interleaved_results()
+    before = copy.deepcopy(history)
     out = shorten_history(history, 3)
-    tool_messages = [(i, m) for i, m in enumerate(out) if m.role == "tool"]
-    assert len(tool_messages) == 6
-    for i, m in tool_messages[3:]:
-        assert m == history[i]  # byte-for-byte
-    expected = [
-        ("keyword_search", {"query": "q0"}, ["u0a"]),
-        ("read_unit", {"unit_id": "u1", "mode": "unit", "neighbours": 1}, ["u1", "u1n"]),
-        ("keyword_search", {"query": "q2"}, ["u2a"]),
-    ]
-    for (i, m), (tool, args, unit_ids) in zip(tool_messages[:3], expected, strict=True):
-        assert m.tool_call_id == history[i].tool_call_id
+    assert out[::2] == before[::2]  # assistant calls
+    assert out[3::4] == before[3::4]  # all six reads, including neighbours
+    searches = out[1::4]
+    assert searches[3:] == before[1::4][3:]
+    for n, m in zip((0, 2, 4), searches[:3], strict=True):
+        assert m.tool_call_id == f"call_{n}"
         assert json.loads(m.content) == {
             "shortened": True,
-            "tool": tool,
-            "args": args,
+            "tool": "keyword_search",
+            "args": {"query": f"q{n}"},
             "category": "found",
-            "unit_ids": unit_ids,
+            "unit_ids": [f"u{n}a"],
+            "hits": 1,
             "note": NOTE,
         }
-    # Assistant messages are untouched.
-    assert [m for m in out if m.role != "tool"] == [m for m in history if m.role != "tool"]
+
+
+@pytest.mark.parametrize("failure", [bad_args("Invalid id"), forbidden(), timeout(), not_found()])
+def test_failed_read_counts_towards_keep(failure):
+    history = [
+        *exchange(0),
+        *exchange(1, "read_unit", {"unit_id": "missing"}, failure),
+        *exchange(2),
+        *exchange(3),
+    ]
+    out = shorten_history(history, 3)
+    assert json.loads(out[1].content)["shortened"]
+    assert out[3] == history[3]
+    history += exchange(4)
+    failed = json.loads(shorten_history(history, 3)[3].content)
+    assert failed["shortened"] and failed["tool"] == "read_unit"
+    assert failed["category"] == failure.category
+    assert "hits" not in failed
+
+
+@pytest.mark.parametrize("tool", ["keyword_search", "semantic_search"])
+@pytest.mark.parametrize("count", [0, 25])
+def test_shortened_search_counts_all_hits(tool, count):
+    hits = [{"unit_id": "same"} for _ in range(count)]
+    result = found({"hits": hits}) if hits else not_found(data={"hits": []})
+    history = [*exchange(0, tool, result=result), *exchange(1)]
+    assert json.loads(shorten_history(history, 1)[1].content)["hits"] == count
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        found({"documents": [{"document_id": "d1", "parts": [{"part_id": "p1"}]}]}),
+        timeout(),
+    ],
+)
+def test_old_inventory_stays_byte_identical(inventory):
+    history = exchange(0, "list_documents", result=inventory)
+    for n in range(1, 5):
+        history += exchange(n)
+    out = shorten_history(history, 3)
+    assert out[1].content == inventory.model_dump_json()
+    assert "hits" not in json.loads(out[1].content)
+    assert json.loads(out[3].content)["shortened"]
+
+
+def test_inventory_does_not_displace_a_recent_search():
+    history = [
+        *exchange(0),
+        *exchange(1, "list_documents", result=found({"documents": []})),
+        *exchange(2),
+        *exchange(3),
+    ]
+    assert shorten_history(history, 3) == history
+
+
+def test_shortened_search_uses_new_note():
+    history = [*exchange(0), *exchange(1)]
+    result = json.loads(shorten_history(history, 1)[1].content)
+    assert (
+        NOTE == "Older search result shortened. Units you opened with read_unit stay in full above."
+    )
+    assert result["note"] == NOTE
+    assert "call read_unit" not in result["note"]
 
 
 @pytest.mark.parametrize(
@@ -103,7 +162,7 @@ def test_feedback_messages_never_shortened(feedback):
         Message("assistant", None, [call]),
         Message("tool", feedback, tool_call_id=call.id),
         Message("user", feedback),
-        *six_results(),
+        *interleaved_results(),
     ]
     out = shorten_history(history, 1)
     assert out[:3] == history[:3]
@@ -113,7 +172,7 @@ def test_feedback_messages_never_shortened(feedback):
 
 
 def test_input_history_not_mutated():
-    history = six_results()
+    history = interleaved_results()
     before = copy.deepcopy(history)
     shorten_history(history, 1)
     assert history == before
@@ -134,9 +193,12 @@ def test_unit_ids_capped_at_twenty_and_empty_for_not_found():
 
 
 def test_keep_larger_than_results_shortens_nothing():
-    history = six_results()
+    history = interleaved_results()
     assert shorten_history(history, 6) == history
-    assert shorten_history(history, 50) == history
+    assert shorten_history(history, 7) == history
+
+
+def test_empty_history():
     assert shorten_history([], 3) == []
 
 
@@ -146,7 +208,7 @@ def test_keep_below_one_rejected(keep):
     with pytest.raises(ValidationError):
         RunSettings.model_validate({**_deps_defaults(), "keep_tool_results": keep})
     with pytest.raises(ValueError):
-        shorten_history(six_results(), keep)
+        shorten_history(interleaved_results(), keep)
 
 
 def _deps_defaults():
@@ -161,7 +223,7 @@ def test_settings_default_is_three():
 
 
 def test_shortened_result_never_contains_unit_text():
-    out = shorten_history(six_results(), 1)
+    out = shorten_history(interleaved_results(), 1)
     shortened = [m.content for m in out if m.role == "tool" and '"shortened"' in m.content]
     assert len(shortened) == 5
     assert all(SECRET not in text for text in shortened)

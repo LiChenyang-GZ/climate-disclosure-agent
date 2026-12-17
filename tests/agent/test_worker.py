@@ -10,7 +10,7 @@ from cda.checks.loader import load_check_set
 from cda.llm.cost import ModelTable
 from cda.llm.fake import FakeLLM, FakeTurn
 from cda.llm.types import LLMAuthError, LLMBadRequest, LLMRetryExhausted, Usage
-from cda.tools.envelope import found
+from cda.tools.envelope import found, not_found
 from cda.verify.evidence import EvidenceCheck
 
 UID = str(uuid4())
@@ -98,6 +98,54 @@ def harness(monkeypatch):
 async def run(harness, script, **kw):
     d, llm, c, cs = harness(script, **kw)
     return await run_worker(d, c, cs), llm
+
+
+async def test_step_one_read_still_in_full_at_step_fifteen(harness, monkeypatch):
+    evidence = found({"units": [{"unit_id": UID, "text": "Full climate risk evidence"}]})
+
+    async def tool(ctx, name, args):
+        if name == "list_documents":
+            return found({"documents": []})
+        if name == "read_unit":
+            return evidence
+        return found({"hits": [{"unit_id": "candidate"}]})
+
+    monkeypatch.setattr("cda.agent.worker_graph.run_tool", tool)
+    script = [
+        turn("read_unit", {"unit_id": UID}),
+        *[turn("keyword_search", {"query": f"q{i}"}) for i in range(13)],
+        turn(),
+    ]
+    result, llm = await run(harness, script)
+    assert result.steps == 15
+    prompt = llm.requests[14]["messages"]
+    assert next(m for m in prompt if m.role == "tool").content == evidence.model_dump_json()
+
+
+async def test_summary_lists_last_twenty_successful_read_targets(harness, monkeypatch):
+    async def tool(ctx, name, args):
+        if name == "list_documents":
+            return found({"documents": []})
+        if name == "keyword_search":
+            return found({"hits": [{"unit_id": "search-only"}]})
+        if args["unit_id"] == "missing":
+            return not_found()
+        return found({"units": [{"unit_id": args["unit_id"]}, {"unit_id": "neighbour"}]})
+
+    monkeypatch.setattr("cda.agent.worker_graph.run_tool", tool)
+    units = [f"u{i}" for i in range(21)]
+    script = [
+        *[turn("read_unit", {"unit_id": uid, "neighbours": 1}) for uid in units],
+        turn("read_unit", {"unit_id": "u5"}),
+        turn("read_unit", {"unit_id": "missing"}),
+        turn("keyword_search", {"query": "climate"}),
+        turn(),
+    ]
+    _, llm = await run(harness, script, step_cap=30)
+    summary = llm.requests[-1]["messages"][-1].content
+    candidates, read = summary.split("; units already read: ")
+    assert "candidate unit ids: " in candidates and "search-only" in candidates
+    assert read.split(", ") == [*units[1:5], *units[6:], "u5"]
 
 
 @pytest.mark.parametrize("parts,confidence", [(["s", "r"], "high"), (["s"], "low")])
