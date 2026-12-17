@@ -629,3 +629,77 @@ async def test_tool_events_name_their_units(harness, monkeypatch):
         ("keyword_search", []),
     ]
     assert calls[-1]["repeated"] is True
+
+
+@pytest.mark.parametrize(
+    "check_id,status,count,parts,accepted",
+    [
+        ("A1", "no_issue_found", 3, ["s", "r"], False),
+        ("A1", "no_issue_found", 4, ["s", "r"], True),
+        ("A2", "not_applicable", 5, ["s"], False),
+        ("A2", "not_applicable", 5, ["s", "r"], True),
+    ],
+)
+async def test_absence_coverage(harness, check_id, status, count, parts, accepted):
+    d, _, _, cs = harness(
+        [
+            *[turn("keyword_search", {"query": str(i), "part_ids": parts}) for i in range(count)],
+            turn(args=submission(status=status, evidence=[])),
+        ]
+    )
+    result = await run_worker(d, cs.get(check_id), cs)
+    if accepted:
+        assert (result.status, result.confidence) == (status, "low")
+    else:
+        assert (result.status, result.needs_review_reason, result.proposed_status) == (
+            "needs_review",
+            "insufficient_search",
+            status,
+        )
+
+
+@pytest.mark.parametrize(
+    "status,valid", [("issue_found", True), ("issue_found", False), ("no_issue_found", True)]
+)
+async def test_disclaimer_verification(harness, status, valid):
+    args = submission(
+        status=status, missing_aspects=["Disclaimer"] if status == "issue_found" else []
+    )
+    if not valid:
+        args["evidence"][0]["quote"] = "missing quote"
+    d, _, _, cs = harness(
+        [
+            turn("keyword_search", {"query": "disclaimer"}),
+            *[turn(args=args) for _ in range(1 if valid else 2)],
+        ]
+    )
+    result = await run_worker(d, cs.get("A1"), cs)
+    if valid:
+        assert (result.status, result.confidence) == (status, "high")
+    else:
+        assert (result.status, result.needs_review_reason, result.proposed_status) == (
+            "needs_review",
+            "quote_verification_failed",
+            status,
+        )
+
+
+def test_prompts_show_shapes_and_preserve_lf():
+    from cda.agent import prompts
+
+    for name in prompts._NAMES:
+        assert b"\r\n" not in prompts._read(name)
+    cs = load_check_set()
+    for check_id in ("A1", "A2"):
+        check = cs.get(check_id)
+        for system, *_, user in (
+            prompts.render(check, cs.min_searches_for(check_id)),
+            prompts.render_method_b(check, []),
+            prompts.render_lc(check, "pack"),
+        ):
+            assert "issue_found" in system and "not_applicable" in system
+            if check_id == "A1":
+                assert "Shape: absent" in user and "Partial evidence" not in user
+            else:
+                assert "Shape: every" in user
+                assert check.precondition in user and "cyclone or drought" in user

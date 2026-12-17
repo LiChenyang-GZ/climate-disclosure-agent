@@ -45,4 +45,7 @@ def status_matches(status: str, key_status: str, reason: str | None = None) -> b
         "partial_evidence": "partial",
         "no_evidence_found": "not_found",
         "inconsistent": "inconsistent",
+        "issue_found": "issue",
+        "no_issue_found": "no_issue",
+        "not_applicable": "not_applicable",
     }.get(status) == key_status

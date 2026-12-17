@@ -9,7 +9,10 @@ import type {
 
 const SUMMARY: [FindingStatus, string][] = [
   ["evidence_found", "found"],
+  ["no_issue_found", "no issue"],
+  ["not_applicable", "n/a"],
   ["partial_evidence", "partial"],
+  ["issue_found", "issue"],
   ["no_evidence_found", "no evidence"],
   ["inconsistent", "inconsistent"],
   ["needs_review", "needs review"],
@@ -71,7 +74,10 @@ export function guessKind(filename: string): DocumentKind {
 
 export const FINDING_STATUS: Record<FindingStatus, string> = {
   evidence_found: "Evidence found",
+  no_issue_found: "No issue found",
+  not_applicable: "Not applicable",
   partial_evidence: "Partial evidence",
+  issue_found: "Issue found",
   no_evidence_found: "No evidence found",
   inconsistent: "Inconsistent",
   needs_review: "Needs review",

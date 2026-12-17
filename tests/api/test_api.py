@@ -62,14 +62,14 @@ async def run(api, pid=None, key=None):
     return response.json()
 
 
-async def finding(api, rid):
+async def finding(api, rid, check_id="G1"):
     async with api[1].begin() as conn:
         return (
             await conn.execute(
                 insert(Finding)
                 .values(
                     run_id=UUID(rid),
-                    check_id="G1",
+                    check_id=check_id,
                     status="needs_review",
                     rationale="* | [x](y) <script>",
                     steps=0,
@@ -571,3 +571,58 @@ async def test_failed_run_errors_all_responses(api, stored, code, message):
     for result in (detail, pack_detail["latest_runs"][0], replay.json()):
         assert result["error"] == code
         assert result["error_message"] == message
+
+
+@pytest.mark.parametrize(
+    "check_id,status,expected",
+    [
+        ("A1", "evidence_found", 422),
+        ("A1", "issue_found", 200),
+        ("G1", "issue_found", 422),
+        ("A2", "not_applicable", 200),
+        ("A3", "not_applicable", 422),
+        ("A1", "needs_review", 422),
+    ],
+)
+async def test_review_shape(api, check_id, status, expected):
+    fid = await finding(api, (await run(api))["id"], check_id)
+    response = await api[0].post(
+        f"/findings/{fid}/reviews",
+        json={
+            "decision": "change",
+            "note": "Checked report text",
+            "version": 1,
+            "new_status": status,
+        },
+    )
+    assert response.status_code == expected
+    if expected == 200:
+        assert response.json()["status"] == status
+    else:
+        assert check_id in response.text and status in response.text
+
+
+async def test_issue_exports(api):
+    rid = (await run(api))["id"]
+    statuses = {"A1": "issue_found", "A2": "not_applicable", "A3": "no_issue_found"}
+    async with api[1].begin() as conn:
+        for check_id, status in statuses.items():
+            await conn.execute(
+                insert(Finding).values(
+                    run_id=UUID(rid),
+                    check_id=check_id,
+                    status=status,
+                    rationale="Reviewed",
+                    steps=1,
+                    cost_usd=0,
+                )
+            )
+    url = f"/runs/{rid}/export?format="
+    md = (await api[0].get(url + "md")).text
+    data = (await api[0].get(url + "json")).json()
+    csv = (await api[0].get(url + "csv")).text
+    by_id = {row["check_id"]: row["status"] for row in data["findings"]}
+    for check_id, status in statuses.items():
+        assert by_id[check_id] == status
+        assert f",{status}," in csv
+        assert f"| {status.replace('_', ' ').capitalize()} |" in md

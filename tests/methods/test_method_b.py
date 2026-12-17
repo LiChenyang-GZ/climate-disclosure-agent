@@ -324,3 +324,57 @@ async def test_multiple_submissions_invalid(harness):
         result.rationale == "Expected one submit_finding call, got: submit_finding, submit_finding"
     )
     assert len(llm.requests) == 1
+
+
+@pytest.mark.parametrize("method", ["B", "LC"])
+@pytest.mark.parametrize(
+    "status,quote,complete,expected",
+    [
+        ("no_issue_found", None, False, "insufficient_search"),
+        ("no_issue_found", None, True, "low"),
+        ("not_applicable", None, False, "insufficient_search"),
+        ("not_applicable", None, True, "low"),
+        ("issue_found", "climate risk", True, "high"),
+        ("issue_found", "incorrect quote", True, "quote_verification_failed"),
+        ("no_issue_found", "climate risk", True, "high"),
+        ("no_issue_found", "climate risk", False, "low"),
+    ],
+)
+async def test_single_call_shapes(harness, method, status, quote, complete, expected):
+    from uuid import UUID
+
+    import cda.methods.method_b as m
+    from cda.methods.single_call import run_single_call
+
+    alias = "u1" if method == "LC" else UID
+    evidence = [{"unit_id": alias, "quote": quote, "role": "supports"}] if quote else []
+    d, llm, _, cs = harness(
+        [
+            turn(
+                status=status,
+                evidence=evidence,
+                missing_aspects=["Disclaimer"] if status == "issue_found" else [],
+            )
+        ]
+    )
+    d.method = method
+    check = cs.get("A2" if status == "not_applicable" else "A1")
+    result = await run_single_call(
+        d,
+        check,
+        [],
+        context_ids={UID},
+        search_complete=complete,
+        aliases={"u1": UUID(UID)} if method == "LC" else None,
+        verifier=m.verify_evidence,
+        recorder=m.record_call,
+    )
+    assert len(llm.requests) == 1
+    if expected in {"low", "high"}:
+        assert (result.status, result.confidence) == (status, expected)
+    else:
+        assert (result.status, result.needs_review_reason, result.proposed_status) == (
+            "needs_review",
+            expected,
+            status,
+        )

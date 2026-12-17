@@ -134,13 +134,9 @@ async def run_single_call(
     ]
     if any(not e.ok for e in state.evidence):
         return finish("needs_review", "quote_verification_failed")
-    if parsed.status == "no_evidence_found" and not search_complete:
+    if not parsed.evidence and not search_complete:
         return finish("needs_review", "insufficient_search")
-    high = (
-        parsed.status != "no_evidence_found"
-        and any(e.ok for e in state.evidence)
-        and search_complete
-    )
+    high = any(e.ok for e in state.evidence) and search_complete
     return finish(parsed.status, high=high)
 
 
@@ -174,8 +170,9 @@ def _translate_aliases(call: ToolCall, aliases: dict[str, UUID]) -> tuple[ToolCa
                 continue
             alias = entry["unit_id"]
             mapped = aliases.get(alias) if isinstance(alias, str) else None
-            if mapped is not None:
-                entry["unit_id"] = str(mapped)
+            # Keep facts on evidence-free submissions so check_rules can reject them.
+            if mapped is not None or not evidence:
+                entry["unit_id"] = str(mapped or UUID(int=0))
                 translated_facts.append(entry)
         args["facts"] = translated_facts
     return replace(call, arguments=json.dumps(args, ensure_ascii=False)), bad

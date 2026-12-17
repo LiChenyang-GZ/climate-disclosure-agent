@@ -45,7 +45,10 @@ export interface Team {
 
 export type FindingStatus =
   | "evidence_found"
+  | "no_issue_found"
+  | "not_applicable"
   | "partial_evidence"
+  | "issue_found"
   | "no_evidence_found"
   | "inconsistent"
   | "needs_review"

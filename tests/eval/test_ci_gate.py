@@ -11,7 +11,7 @@ from cda.eval.report import render_report
 def baseline():
     return {
         "pack": "data/synthetic/wattlebrook",
-        "key_version": 1,
+        "key_version": 2,
         "embedder": "hash",
         "tolerance": 0.02,
         "metrics": {
@@ -41,7 +41,7 @@ def test_invalid_baseline(case, tmp_path, monkeypatch, capsys):
     path = tmp_path / "baseline.yaml"
     base = baseline()
     if case == "version":
-        base["key_version"] = 2
+        base["key_version"] = 1
     if case == "mode":
         base["metrics"]["unknown"] = base["metrics"]["hybrid"]
     if case == "metric":

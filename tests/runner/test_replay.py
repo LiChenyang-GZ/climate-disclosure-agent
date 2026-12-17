@@ -46,9 +46,9 @@ def _alembic_config(pg_url):
     return config
 
 
-def finding(unit_id):
+def finding(unit_id, check_id):
     return {
-        "status": "evidence_found",
+        "status": "no_issue_found" if check_id in {"A1", "A2", "A3"} else "evidence_found",
         "rationale": "Located",
         "missing_aspects": [],
         "relief_applied": False,
@@ -75,9 +75,10 @@ class Scripted:
         self.calls[cid] += 1
         usage = Usage(100 + 7 * self.calls[cid] + len(self.calls), 20 + self.calls[cid], 0)
         if self.method == "LC":
-            turn = FakeTurn(tool_calls=[("submit_finding", finding("u1"))], usage=usage)
+            check = re.search(r"Check (\w+):", kw["messages"][-1].content)[1]
+            turn = FakeTurn(tool_calls=[("submit_finding", finding("u1", check))], usage=usage)
         elif self.method == "B" or self.calls[cid] > 1:
-            turn = FakeTurn(tool_calls=[("submit_finding", finding(self.unit))], usage=usage)
+            turn = FakeTurn(tool_calls=[("submit_finding", finding(self.unit, cid))], usage=usage)
         else:
             query = "flood" if cid == "G1" else "climate"
             turn = FakeTurn(tool_calls=[("keyword_search", {"query": query})], usage=usage)

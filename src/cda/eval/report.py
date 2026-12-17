@@ -69,9 +69,8 @@ def render_report(results: dict[str, Any]) -> str:
         lines.append(f"- {label('keep_tool_results')}: {results['keep_tool_results']}")
     runs = [r for rs in results.get("methods", {}).values() for r in rs]
     if not retrieval_only and runs and "always_found_baseline" in runs[0]:
-        # Depends only on the answer key: what answering "found" everywhere would score.
         lines.append(
-            f"- {label('always_found_baseline')} (status): {runs[0]['always_found_baseline']:.3f}"
+            f"- always found / no issue baseline (status): {runs[0]['always_found_baseline']:.3f}"
         )
     if not retrieval_only:
         methods = results.get("methods", {})

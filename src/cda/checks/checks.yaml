@@ -17,13 +17,14 @@
 #
 # Wording rule: checks locate evidence; they never judge compliance.
 
-version: "2026.10.2"
+version: "2026.12.1"
 
 defaults:
   min_searches: 4
 
 checks:
   - id: G1
+    shape: present
     title: Board oversight of climate-related risks and opportunities
     pillar: governance
     source:
@@ -52,6 +53,7 @@ checks:
     inconsistency_types: []
 
   - id: G2
+    shape: present
     title: Management's role in climate-related risks and opportunities
     pillar: governance
     source:
@@ -77,6 +79,7 @@ checks:
     inconsistency_types: []
 
   - id: S1
+    shape: present
     title: Climate-related risks and opportunities and time horizons
     pillar: strategy
     source:
@@ -107,6 +110,7 @@ checks:
     min_searches: 5
 
   - id: S2
+    shape: present
     title: Effects on the business model and value chain
     pillar: strategy
     source:
@@ -133,6 +137,7 @@ checks:
     inconsistency_types: []
 
   - id: S3
+    shape: present
     title: Strategy and decision-making, including any transition plan
     pillar: strategy
     source:
@@ -166,6 +171,7 @@ checks:
     min_searches: 5
 
   - id: S4
+    shape: present
     title: Current and anticipated financial effects
     pillar: strategy
     source:
@@ -205,6 +211,7 @@ checks:
     min_searches: 5
 
   - id: S5
+    shape: present
     title: Scenario analysis with a 1.5°C and a ≥2.5°C scenario
     pillar: strategy
     source:
@@ -242,6 +249,7 @@ checks:
     min_searches: 6
 
   - id: R1
+    shape: present
     title: Risk management process and integration
     pillar: risk_management
     source:
@@ -271,6 +279,7 @@ checks:
     inconsistency_types: []
 
   - id: M1
+    shape: present
     title: Scope 1, Scope 2 and Scope 3 greenhouse gas emissions
     pillar: metrics_targets
     source:
@@ -321,6 +330,7 @@ checks:
     inconsistency_types: [T3]
 
   - id: M2
+    shape: present
     title: Cross-industry metrics
     pillar: metrics_targets
     source:
@@ -360,6 +370,7 @@ checks:
     min_searches: 5
 
   - id: M3
+    shape: present
     title: Climate targets, including regulatory targets, and progress
     pillar: metrics_targets
     source:
@@ -402,21 +413,30 @@ checks:
     min_searches: 5
 
   - id: A1
+    shape: absent
     title: No impermissible disclaimer
     pillar: asic_review
     source:
       standard: ASIC 2026 early observations and REP 839
-      references: ["early observation 1", "REP 839 p4 (action item) and pp24-25 (disclaimers)", "by analogy RG 228 Table 3 and RG 111.123-111.124"]
+      references: ["early observation 1", "REP 839 p4 (action item) and pp24-25 (disclaimers)"]
     requirement: >-
-      The sustainability report must not contain a broad disclaimer that tells readers not to
-      rely on the mandatory climate disclosures or disclaims responsibility for them.
-      Disclaimers limited to forward-looking statements, together with an explanation of the
-      basis for them, are acceptable.
+      Following REP 839 pp24-25 literally, the sustainability report must not be subject to a
+      disclaimer that (1) tells readers not to rely on the report or on information in it, other
+      than a caution limited to forward-looking statements, or (2) disclaims responsibility for, or
+      gives no warranty or guarantee about, the accuracy, completeness, errors or omissions of any
+      information in the report, including forward-looking statements and third-party material.
+      A disclaimer is in scope if it appears in the sustainability report or the report points
+      readers to it. Out of scope: statements by the auditor or assurance provider about its own
+      report; notices issued by a data provider in its own name about its own data; and a general
+      advice warning that the report is not personal advice or not a substitute for independent
+      advice, unless it also tells readers not to rely on the report.
     counts_as_evidence:
-      - "Evidence found means the search found the disclaimer and forward-looking statement sections and they contain no impermissible disclaimer; quote the actual disclaimer text"
-      - A disclaimer limited to forward-looking statements that explains their basis
+      - "Issue found: a disclaimer in scope with wording under (1) or (2). Quote it. Examples: 'should not be relied upon', 'not to be relied on to make investment decisions', 'undue reliance should not be placed on' information not limited to forward-looking statements, 'responsibility for the accuracy or completeness of ... is disclaimed', 'accepts no responsibility for any loss ... as a result of any error, omission or misrepresentation', 'cannot guarantee the accuracy or completeness', 'no assurance, guarantee or warranty in connection with materials prepared by others' (even when it covers only forward-looking statements or third-party material)."
+      - "No issue found: the disclaimer and forward-looking statement sections that apply to the report were found and none falls under (1) or (2); quote each and state what it covers. Acceptable wording includes: forward-looking statements are not guarantees; actual outcomes may differ; no warranty about the likelihood of fulfilment of forward-looking statements; a caution not to place undue reliance on forward-looking statements."
     does_not_count:
-      - Wording such as "should not be relied upon", "no responsibility is accepted" or "not for investment decisions" applied to the mandatory climate disclosures. Quote it and set status to Partial evidence, naming the disclaimer as the missing part
+      - Statements by the auditor or assurance provider about its own report
+      - Notices by a data provider in its own name about its own data
+      - A general advice warning that does not also tell readers not to rely on the report
     allowed_reliefs: []
     facts: []
     preferred_documents: [sustainability, annual]
@@ -428,6 +448,11 @@ checks:
     inconsistency_types: []
 
   - id: A2
+    shape: every
+    precondition: >-
+      The annual report or financial statements describe a financial effect of extreme weather
+      or another physical climate event (for example flood, bushfire, storm, cyclone or drought
+      losses, claims or downtime).
     title: Weather-related financial effects in the annual report reflected as climate risks
     pillar: asic_review
     source:
@@ -459,6 +484,7 @@ checks:
     min_searches: 5
 
   - id: A3
+    shape: every
     title: Cross-references specify document and section and point to entity-published documents
     pillar: asic_review
     source:
@@ -491,6 +517,7 @@ checks:
     inconsistency_types: [T5]
 
   - id: A4
+    shape: present
     title: Mandatory disclosures clearly identifiable
     pillar: asic_review
     source:

@@ -1,4 +1,6 @@
 Check {id}: {title}
+Shape: {shape}
+Precondition: {precondition}
 
 Requirement:
 {requirement}

@@ -350,15 +350,13 @@ def build_graph(
         assert s.submission is not None
         if s.forced:
             _finish(s, check, "needs_review", "cap_hit")
-        elif s.submission.status == "no_evidence_found" and not accept(
+        elif not s.submission.evidence and not accept(
             s.context.coverage, check_set.min_searches_for(check.id), set(s.parts)
         ):
             _finish(s, check, "needs_review", "insufficient_search")
         else:
-            high = (
-                s.submission.status != "no_evidence_found"
-                and any(e.ok for e in s.evidence)
-                and not s.context.coverage.missing_parts(set(s.parts))
+            high = any(e.ok for e in s.evidence) and not s.context.coverage.missing_parts(
+                set(s.parts)
             )
             _finish(s, check, s.submission.status, confidence="high" if high else "low")
         return state

@@ -150,10 +150,15 @@ def _first_hit(messages: list[Message]) -> dict[str, Any] | None:
 
 
 def _finding(messages: list[Message]) -> dict[str, Any]:
+    issue_check = any(
+        m.role == "user"
+        and re.match(r"Check \w+: [^\n]+\nShape: (absent|every)\n", m.content or "")
+        for m in messages
+    )
     hit = _first_hit(messages)
     if hit is None:
         return {
-            "status": "no_evidence_found",
+            "status": "no_issue_found" if issue_check else "no_evidence_found",
             "rationale": "Fake model: no search hits.",
             "missing_aspects": [],
             "relief_applied": False,
@@ -166,7 +171,7 @@ def _finding(messages: list[Message]) -> dict[str, Any]:
     words = snippet.strip("…").split()
     words = words[1 if snippet.startswith("…") else 0 : -1 if snippet.endswith("…") else None]
     return {
-        "status": "evidence_found",
+        "status": "no_issue_found" if issue_check else "evidence_found",
         "rationale": "Fake model: cites the first search hit.",
         "missing_aspects": [],
         "relief_applied": False,

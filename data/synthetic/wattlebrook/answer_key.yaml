@@ -1,4 +1,4 @@
-key_version: 1
+key_version: 2
 company: Wattlebrook Energy Limited
 labeler: generator
 documents:
@@ -341,7 +341,7 @@ cells:
     first_pdf_page: 1
     last_pdf_page: 8
 - check_id: A1
-  status: partial
+  status: issue
   relief_applied: null
   difficulty: direct
   unsure: false
@@ -355,7 +355,7 @@ cells:
     difficulty: direct
   scanned: []
 - check_id: A2
-  status: inconsistent
+  status: issue
   relief_applied: null
   difficulty: split
   unsure: false
@@ -410,7 +410,7 @@ cells:
     first_pdf_page: 1
     last_pdf_page: 8
 - check_id: A3
-  status: inconsistent
+  status: issue
   relief_applied: null
   difficulty: direct
   unsure: false

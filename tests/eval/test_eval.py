@@ -79,6 +79,7 @@ def test_metrics_and_repeats():
                 "partial": "partial_evidence",
                 "not_found": "no_evidence_found",
                 "inconsistent": "inconsistent",
+                "issue": "issue_found",
             }[c.status],
             evidence=[Citation(e.document, e.pdf_page, e.quote) for e in c.evidence],
         )
@@ -104,6 +105,9 @@ def test_injection():
         ("partial_evidence", "partial"),
         ("no_evidence_found", "not_found"),
         ("inconsistent", "inconsistent"),
+        ("issue_found", "issue"),
+        ("no_issue_found", "no_issue"),
+        ("not_applicable", "not_applicable"),
     ],
 )
 def test_status_table(system, key):
@@ -446,4 +450,34 @@ def test_answered_accuracy_when_nothing_answered():
 def test_report_baseline_line():
     from cda.eval.report import render_report
 
-    assert "always found baseline (status): " in render_report(report_fixture())
+    assert "always found / no issue baseline (status): " in render_report(report_fixture())
+
+
+def test_wattlebrook_issue_key():
+    key = load_answer_key(PACK / "answer_key.yaml")
+    assert key.key_version == 2
+    assert [c.status for c in key.cells if c.check_id in {"A1", "A2", "A3"}] == ["issue"] * 3
+
+
+@pytest.mark.parametrize("status", ["issue", "no_issue"])
+def test_issue_key_needs_evidence(status):
+    raw = yaml.safe_load((PACK / "answer_key.yaml").read_bytes())
+    cell = next(c for c in raw["cells"] if c["check_id"] == "A1")
+    cell.update(status=status, evidence=[], scanned=[])
+    with pytest.raises(ValueError, match="evidence"):
+        AnswerKey.model_validate(raw)
+
+
+def test_no_issue_key_can_use_scan():
+    raw = yaml.safe_load((PACK / "answer_key.yaml").read_bytes())
+    cell = next(c for c in raw["cells"] if c["check_id"] == "A2")
+    cell.update(status="no_issue", evidence=[])
+    assert cell["scanned"]
+    AnswerKey.model_validate(raw)
+
+
+def test_baseline_by_shape():
+    key = load_answer_key(PACK / "answer_key.yaml")
+    for cell in key.cells:
+        cell.status = "no_issue" if cell.check_id in {"A1", "A2", "A3"} else "found"
+    assert score_run(key, [])["always_found_baseline"] == 1

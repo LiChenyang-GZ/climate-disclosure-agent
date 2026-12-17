@@ -17,20 +17,20 @@ RUN_METHODS: tuple[str, ...] = get_args(RunMethod)
 RunStatus = Literal["queued", "running", "waiting_review", "final", "cancelled", "failed"]
 RUN_STATUSES: tuple[str, ...] = get_args(RunStatus)
 
-FindingStatus = Literal[
+# D88: a status the model can submit; kept when code overrides it to needs_review.
+ProposedStatus = Literal[
     "evidence_found",
     "partial_evidence",
     "no_evidence_found",
     "inconsistent",
-    "needs_review",
-    "not_checked",
-    "error",
+    "no_issue_found",
+    "issue_found",
+    "not_applicable",
 ]
-FINDING_STATUSES: tuple[str, ...] = get_args(FindingStatus)
-
-# D88: a status the model can submit; kept when code overrides it to needs_review.
-ProposedStatus = Literal["evidence_found", "partial_evidence", "no_evidence_found", "inconsistent"]
 PROPOSED_STATUSES: tuple[str, ...] = get_args(ProposedStatus)
+
+FindingStatus = Literal[ProposedStatus, "needs_review", "not_checked", "error"]
+FINDING_STATUSES: tuple[str, ...] = get_args(FindingStatus)
 
 Confidence = Literal["high", "low"]
 CONFIDENCES: tuple[str, ...] = get_args(Confidence)
