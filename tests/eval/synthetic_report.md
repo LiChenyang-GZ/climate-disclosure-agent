@@ -7,7 +7,7 @@
 - git commit: 123
 - date: 2026-01-01
 - repeats: 1
-- always found baseline (status): 0.467
+- always found / no issue baseline (status): 0.467
 
 | Method | status accuracy | abstain rate | answered status accuracy | evidence recall | item recall | citation accuracy | needs review rate | error rate | mean steps | cap hit rate | cost | wall time |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -29,6 +29,7 @@
 ## status
 - LC / found: status accuracy 0.000–0.000 (mean 0.000), evidence recall 0.000–0.000 (mean 0.000)
 - LC / inconsistent: status accuracy 0.000–0.000 (mean 0.000), evidence recall 0.000–0.000 (mean 0.000)
+- LC / issue: status accuracy 0.000–0.000 (mean 0.000), evidence recall 0.000–0.000 (mean 0.000)
 - LC / not_found: status accuracy 0.000–0.000 (mean 0.000), evidence recall 0.000–0.000 (mean 0.000)
 - LC / partial: status accuracy 0.000–0.000 (mean 0.000), evidence recall 0.000–0.000 (mean 0.000)
 

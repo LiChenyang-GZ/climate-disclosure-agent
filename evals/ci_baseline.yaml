@@ -1,5 +1,5 @@
 pack: data/synthetic/wattlebrook
-key_version: 1
+key_version: 2
 embedder: hash
 tolerance: 0.02
 metrics:

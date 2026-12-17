@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 Pillar = Literal["governance", "strategy", "risk_management", "metrics_targets", "asic_review"]
 DocumentKind = Literal["sustainability", "annual", "other"]
@@ -58,6 +58,8 @@ class FactSpec(FrozenModel):
 class Check(FrozenModel):
     id: str = Field(pattern=r"^[GSRMA][0-9]$")
     title: str
+    shape: Literal["present", "absent", "every"]
+    precondition: str | None = None
     pillar: Pillar
     source: Source
     requirement: str
@@ -70,6 +72,27 @@ class Check(FrozenModel):
     cross_document: bool
     inconsistency_types: list[InconsistencyType]
     min_searches: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def validate_shape(self) -> Self:
+        if self.precondition is not None and self.shape != "every":
+            raise ValueError("Only every checks may have a precondition")
+        if self.shape == "absent" and (self.allowed_reliefs or self.facts):
+            raise ValueError("Absent checks cannot have allowed_reliefs or facts")
+        return self
+
+    def allows_status(self, status: str) -> bool:
+        """Model submissions and review changes use the same shape rules."""
+        if self.shape == "present":
+            return status in {
+                "evidence_found",
+                "partial_evidence",
+                "no_evidence_found",
+                "inconsistent",
+            }
+        if status == "not_applicable":
+            return self.shape == "every" and self.precondition is not None
+        return status in {"issue_found", "no_issue_found"}
 
     @field_validator("preferred_documents")
     @classmethod

@@ -29,7 +29,7 @@ def test_packaged_check_set_loads_with_raw_file_hash() -> None:
 
     assert len(check_set.checks) == 15
     assert check_set.ids() == list(REQUIRED_CHECK_IDS)
-    assert check_set.version == "2026.10.2"
+    assert check_set.version == "2026.12.1"
     assert len(check_set.sha256) == 64
     assert check_set.sha256 == hashlib.sha256(CHECKS_PATH.read_bytes()).hexdigest()
 
@@ -173,8 +173,38 @@ def test_missing_file_error_names_path(tmp_path: Path) -> None:
 
 def test_changing_file_content_changes_sha256(tmp_path: Path) -> None:
     raw = CHECKS_PATH.read_bytes()
-    changed = raw.replace(b"2026.10.2", b"2026.10.3", 1)
+    changed = raw.replace(b"2026.12.1", b"2026.12.2", 1)
     path = tmp_path / "checks.yaml"
     path.write_bytes(changed)
 
     assert load_check_set(path).sha256 != load_check_set().sha256
+
+
+def test_check_shapes():
+    checks = load_check_set()
+    special = {"A1": "absent", "A2": "every", "A3": "every"}
+    for check in checks.checks:
+        assert check.shape == special.get(check.id, "present")
+        assert bool(check.precondition) == (check.id == "A2")
+
+
+def test_disclaimer_sources_and_queries():
+    a1 = load_check_set().get("A1")
+    assert not any("RG 228" in ref for ref in a1.source.references)
+    assert a1.queries == [
+        "disclaimer should not be relied upon",
+        "forward-looking statements important notice",
+        "no representation or warranty responsibility accepted",
+    ]
+
+
+@pytest.mark.parametrize(
+    "check_id,field",
+    [("G1", "precondition"), ("A1", "precondition"), ("A1", "allowed_reliefs"), ("A1", "facts")],
+)
+def test_invalid_shape_fields(check_id, field):
+    checks = load_check_set()
+    check = checks.get(check_id)
+    value = "When applicable" if field == "precondition" else getattr(checks.get("M1"), field)
+    with pytest.raises(ValueError, match=field):
+        type(check).model_validate(check.model_dump() | {field: value})

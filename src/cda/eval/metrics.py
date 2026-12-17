@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from cda.checks.loader import default_check_set
 from cda.eval.answer_key import AnswerKey, Cell
 from cda.eval.match import INCONSISTENCY_FLAGS, evidence_matches, status_matches
 
@@ -51,6 +52,10 @@ def score_run(
     method: str = "A",
 ) -> dict[str, Any]:
     by_id = {f.check_id: f for f in findings}
+    baseline = {
+        check.id: "evidence_found" if check.shape == "present" else "no_issue_found"
+        for check in default_check_set().checks
+    }
 
     def scores(cells: list[Cell]) -> dict[str, float]:
         applicable = [c for c in cells if c.status != "not_applicable"]
@@ -80,11 +85,12 @@ def score_run(
             "status_accuracy": ratio(sum(matched(c) for c in applicable), len(applicable)),
             "evidence_recall": ratio(sum(hit(c) for c in with_evidence), len(with_evidence)),
             # Real reference answers are mostly "found", so status agreement alone hides
-            # whether a method beats guessing; report abstentions and the constant guess.
+            # whether a method beats guessing; report abstentions and the baseline for each shape.
             "abstain_rate": ratio(len(applicable) - len(answered), len(applicable)),
             "answered_status_accuracy": ratio(sum(matched(c) for c in answered), len(answered)),
             "always_found_baseline": ratio(
-                sum(c.status == "found" for c in applicable), len(applicable)
+                sum(status_matches(baseline[c.check_id], c.status) for c in applicable),
+                len(applicable),
             ),
         }
 

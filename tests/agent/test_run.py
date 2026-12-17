@@ -74,7 +74,9 @@ class CheckLLM:
                         (
                             "submit_finding",
                             {
-                                "status": "no_evidence_found"
+                                "status": "no_issue_found"
+                                if cid in {"A1", "A2", "A3"}
+                                else "no_evidence_found"
                                 if cid in self.review
                                 else "evidence_found",
                                 "rationale": "Located",
@@ -693,6 +695,11 @@ async def test_demo_fake_llm_finishes_every_check(run_env):
     assert await execute(run_env) in ("final", "waiting_review")
     fs = await findings(run_env)
     assert len(fs) == 15
+    assert all(
+        (f.proposed_status or f.status) == "no_issue_found"
+        for f in fs
+        if f.check_id in {"A1", "A2", "A3"}
+    )
     assert any(f.status == "evidence_found" for f in fs), [
         (f.status, f.needs_review_reason) for f in fs
     ]

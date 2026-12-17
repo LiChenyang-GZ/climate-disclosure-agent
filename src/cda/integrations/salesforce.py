@@ -20,11 +20,12 @@ ORIGIN = "Climate Disclosure Agent"
 SUBJECT_MAX = 255
 # Case.Description is a long text area of 32,000 characters.
 DESCRIPTION_MAX = 32_000
-ELIGIBLE_STATUSES = ("inconsistent", "partial_evidence", "no_evidence_found")
+ELIGIBLE_STATUSES = ("issue_found", "inconsistent", "partial_evidence", "no_evidence_found")
 
 _ID = re.compile(r"[A-Za-z0-9]{15}(?:[A-Za-z0-9]{3})?")
 _STATUS_LABELS = {
     "evidence_found": "Evidence found",
+    "issue_found": "Issue found",
     "partial_evidence": "Partial evidence",
     "no_evidence_found": "No evidence found",
     "inconsistent": "Inconsistent",

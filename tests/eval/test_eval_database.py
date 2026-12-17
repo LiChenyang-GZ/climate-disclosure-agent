@@ -140,23 +140,26 @@ class Oracle:
             )
             evidence.append({"unit_id": alias, "quote": target.quote, "role": "supports"})
         status = (
-            "evidence_found"
+            ("no_issue_found" if cell.status == "issue" else "evidence_found")
             if self.injection
             else {
                 "found": "evidence_found",
                 "partial": "partial_evidence",
                 "not_found": "no_evidence_found",
                 "inconsistent": "inconsistent",
+                "issue": "issue_found",
             }[cell.status]
         )
         # Inconsistent submissions require paired sides; the key supplies both.
-        if status == "inconsistent":
+        if status == "inconsistent" or (cid == "A2" and status == "issue_found"):
             for i, e in enumerate(evidence):
                 e["role"] = "side_a" if i == 0 else "side_b"
         payload = {
             "status": status,
             "rationale": "Reference oracle",
-            "missing_aspects": ["Reference key is partial"] if status == "partial_evidence" else [],
+            "missing_aspects": ["Reference gap"]
+            if status in {"partial_evidence", "issue_found"}
+            else [],
             "relief_applied": bool(cell.relief_applied),
             "relief_id": cell.relief_applied,
             "evidence": evidence,
@@ -279,7 +282,9 @@ async def test_run_eval_records_settings(env, monkeypatch, tmp_path):
                     (
                         "submit_finding",
                         {
-                            "status": "no_evidence_found",
+                            "status": "no_issue_found"
+                            if "Shape: present" not in kw["messages"][-1].content
+                            else "no_evidence_found",
                             "rationale": "Nothing found",
                             "missing_aspects": [],
                             "relief_applied": False,
