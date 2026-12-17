@@ -50,7 +50,9 @@ class Scan(StrictModel):
 
 class Cell(StrictModel):
     check_id: CheckId
-    status: Literal["found", "partial", "not_found", "inconsistent", "not_applicable"]
+    status: Literal[
+        "found", "partial", "not_found", "inconsistent", "not_applicable", "issue", "no_issue"
+    ]
     relief_applied: str | None = None
     difficulty: Difficulty | None
     unsure: bool = False
@@ -61,6 +63,10 @@ class Cell(StrictModel):
     def coverage(self) -> Self:
         if self.status in ("not_found", "inconsistent") and not self.scanned:
             raise ValueError("absence and inconsistencies require scanned ranges")
+        if self.status == "issue" and not self.evidence:
+            raise ValueError("issue requires evidence")
+        if self.status == "no_issue" and not (self.evidence or self.scanned):
+            raise ValueError("no_issue requires evidence or scanned ranges")
         if self.status == "not_found" and self.evidence:
             raise ValueError("absence cannot have evidence")
         return self

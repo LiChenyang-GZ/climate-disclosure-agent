@@ -161,3 +161,71 @@ def test_run_settings_column_is_nullable_without_default(pg_url: str) -> None:
     import asyncio
 
     asyncio.run(inspect_database())
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("status", ["issue_found", "no_issue_found", "not_applicable"])
+async def test_check_shape_statuses(db, rows, status):
+    params = {**rows, "status": status}
+    await db.execute(
+        text(
+            "INSERT INTO findings(run_id, check_id, status, proposed_status, rationale, steps, cost_usd) "
+            "VALUES (:run, 'A2', :status, :status, 'Reviewed', 1, 0)"
+        ),
+        params,
+    )
+    await db.execute(
+        text(
+            "INSERT INTO reviews(finding_id, reviewer_id, decision, new_status, note) "
+            "VALUES (:finding, :user, 'change_status', :status, 'Reviewed the source')"
+        ),
+        params,
+    )
+
+
+def downgrade_shapes(connection):
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("cda.db.migrations.versions.0013_check_shapes")
+    with Operations.context(MigrationContext.configure(connection)):
+        migration.downgrade()
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("column", ["status", "proposed_status", "new_status"])
+async def test_check_shapes_blocks_lossy_downgrade(db, rows, column):
+    if column == "new_status":
+        await db.execute(
+            text(
+                "INSERT INTO reviews(finding_id, reviewer_id, decision, new_status, note) "
+                "VALUES (:finding, :user, 'change_status', 'issue_found', 'Reviewed the source')"
+            ),
+            rows,
+        )
+    else:
+        await db.execute(
+            text(f"UPDATE findings SET {column}='issue_found' WHERE id=:finding"), rows
+        )
+    with pytest.raises(RuntimeError, match="downgrade.*" + column):
+        await db.run_sync(downgrade_shapes)
+
+
+@pytest.mark.db
+async def test_check_shapes_clean_downgrade(db, rows):
+    from sqlalchemy.exc import IntegrityError
+
+    await db.run_sync(downgrade_shapes)
+    for sql in [
+        "UPDATE findings SET status='issue_found' WHERE id=:finding",
+        "UPDATE findings SET proposed_status='no_issue_found' WHERE id=:finding",
+        (
+            "INSERT INTO reviews(finding_id, reviewer_id, decision, new_status, note) "
+            "VALUES (:finding, :user, 'change_status', 'not_applicable', 'Reviewed the source')"
+        ),
+    ]:
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                await db.execute(text(sql), rows)

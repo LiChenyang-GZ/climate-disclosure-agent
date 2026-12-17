@@ -11,6 +11,7 @@ from pydantic import SecretStr
 
 from cda.integrations.salesforce import (
     API_VERSION,
+    ELIGIBLE_STATUSES,
     Credentials,
     SalesforceClient,
     SalesforceConnection,
@@ -292,3 +293,15 @@ def test_case_description_and_fields() -> None:
     )
     assert len(huge) <= 32_000
     assert huge.endswith("Report: /runs/r1/report")
+
+
+def test_issue_case():
+    assert "issue_found" in ELIGIBLE_STATUSES
+    description = case_description(
+        status="issue_found",
+        rationale="Disclaimer",
+        missing_aspects=["Reliance"],
+        evidence=[],
+        report_link="/runs/r1/report",
+    )
+    assert "Status: Issue found" in description

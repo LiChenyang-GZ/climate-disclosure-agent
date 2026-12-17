@@ -226,10 +226,10 @@ async def test_t6(run_env, period, count):
 
 
 @pytest.mark.parametrize(
-    "check,kind,status", [("A2", "T1", "inconsistent"), ("S4", "T2", "needs_review")]
+    "check,kind,status", [("A2", "T1", "issue_found"), ("S4", "T2", "needs_review")]
 )
 async def test_worker_flags(run_env, check, kind, status):
-    fid, a, b = await setup(run_env, check, "inconsistent")
+    fid, a, b = await setup(run_env, check, "issue_found" if kind == "T1" else "inconsistent")
     await fact(run_env, fid, a, role="side_a")
     await fact(run_env, fid, b, role="side_b")
     _, rows, f = await compare(run_env)
@@ -312,7 +312,7 @@ async def test_run_graph(run_env, run_helpers):
     [
         ("T3", "M1", "evidence_found", None),
         ("T4", "M3", "partial_evidence", "regulatory_target_missing"),
-        ("T5", "A3", "no_evidence_found", "cross_reference_unclear"),
+        ("T5", "A3", "issue_found", "cross_reference_unclear"),
         ("T2", "S4", "inconsistent", "t2_flag"),
     ],
 )
@@ -333,6 +333,8 @@ async def test_audit_and_version(run_env, kind, check, status, reason):
     _, _, f = await compare(run_env)
     assert f.version == 2 and f.updated_at > old_time
     assert f.needs_review_reason == reason
+    if kind == "T5":
+        assert (f.status, f.proposed_status) == ("needs_review", "issue_found")
     async with run_env[0].connect() as c:
         audit = (
             (await c.execute(select(AuditLog).where(AuditLog.target == str(fid)))).mappings().one()
@@ -473,3 +475,15 @@ async def test_t5_sustainability_names(run_env, name):
     fid, a, _ = await setup(run_env, "A3")
     await fact(run_env, fid, a, name="cross_reference_target", raw=f"See {name}, page 12")
     assert not (await compare(run_env))[1]
+
+
+@pytest.mark.parametrize("role,expected", [("side_a", 1), ("supports", 0)])
+async def test_weather_issue_without_matching_risk(run_env, role, expected):
+    fid, a, _ = await setup(run_env, "A2", "issue_found")
+    await fact(run_env, fid, a, name="weather_event_loss", role=role)
+    _, rows, finding = await compare(run_env)
+    assert finding.status == "issue_found"
+    assert len(rows) == expected
+    if expected:
+        assert rows[0].type == "T1"
+        assert rows[0].detail["side_b"] is None

@@ -410,3 +410,24 @@ test.describe("Finding placeholder (until U5)", () => {
     await expect(page.getByRole("link", { name: "Back to the report" })).toHaveAttribute("href", "/runs/run-1/report");
   });
 });
+
+
+test("issue check labels and filters show the matching finding", async ({ page }) => {
+  await openReport(page, {
+    "GET /runs/run-1": () => ({ json: FINISHED }),
+    "GET /runs/run-1/findings": () => ({
+      json: reportRows({ ...DONE, A1: "issue_found", A2: "not_applicable", A3: "no_issue_found" }),
+    }),
+  });
+  for (const [id, label] of [
+    ["A1", "Issue found"],
+    ["A2", "Not applicable"],
+    ["A3", "No issue found"],
+  ]) {
+    const chip = page.getByRole("button", { name: label + " 1", exact: true });
+    await chip.click();
+    await expect(page.getByTestId("report-row")).toHaveCount(1);
+    await expect(row(page, id)).toContainText(label);
+    await chip.click();
+  }
+});

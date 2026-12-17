@@ -6,6 +6,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from cda.checks.models import Check
+from cda.db.enums import ProposedStatus
 
 
 class Args(BaseModel):
@@ -41,7 +42,7 @@ class FactArgs(Args):
 
 
 class SubmitFinding(Args):
-    status: Literal["evidence_found", "partial_evidence", "no_evidence_found", "inconsistent"]
+    status: ProposedStatus
     rationale: str = Field(min_length=1, max_length=2000)
     missing_aspects: list[str]
     relief_applied: bool
@@ -55,7 +56,7 @@ class SubmitFinding(Args):
         Uncited facts made check_rules reject the whole finding (most invalid_output
         errors in the 27 Oct dev-set runs). No-evidence findings keep their own rule.
         """
-        if self.status == "no_evidence_found":
+        if not self.evidence or self.status in {"no_evidence_found", "not_applicable"}:
             return 0
         ids = {UUID(e.unit_id) for e in self.evidence}
         kept = [f for f in self.facts if UUID(f.unit_id) in ids]
@@ -64,14 +65,23 @@ class SubmitFinding(Args):
         return dropped
 
     def check_rules(self, check: Check) -> None:
-        if self.status in {"evidence_found", "partial_evidence"} and not self.evidence:
+        if not check.allows_status(self.status):
+            raise ValueError(f"{self.status} is not allowed for {check.id} ({check.shape})")
+        if check.shape != "present" and self.relief_applied:
+            raise ValueError("Relief is only allowed for present checks")
+        if (
+            self.status in {"evidence_found", "partial_evidence", "issue_found"}
+            and not self.evidence
+        ):
             raise ValueError("Evidence required")
-        if self.status == "no_evidence_found" and (self.evidence or self.facts):
+        if self.status in {"no_evidence_found", "not_applicable"} and (self.evidence or self.facts):
             raise ValueError("No evidence status forbids evidence and facts")
         if self.status == "inconsistent" and not {"side_a", "side_b"} <= {
             e.role for e in self.evidence
         }:
             raise ValueError("Both sides required")
+        if self.status == "issue_found" and not any(item.strip() for item in self.missing_aspects):
+            raise ValueError("Name the issue in missing_aspects")
         if self.status == "partial_evidence" and not self.missing_aspects:
             raise ValueError("Missing aspects required")
         if self.relief_applied != (self.relief_id is not None):

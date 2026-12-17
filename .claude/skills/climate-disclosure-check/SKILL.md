@@ -58,7 +58,7 @@ Call `get_run` every 15–30 seconds and report briefly: `queued` → `running` 
 
 ## 5 · Read the findings
 
-1. `get_findings` with `run_id`: count findings by `status` (`evidence_found`, `partial_evidence`, `no_evidence_found`, `inconsistent`, `needs_review`, `not_checked`, `error`) and list the ones that need attention first (`inconsistent`, `no_evidence_found`, `partial_evidence`, `needs_review`) with check id and title.
+1. `get_findings` with `run_id`: count findings by `status` (`evidence_found`, `partial_evidence`, `no_evidence_found`, `inconsistent`, `no_issue_found`, `issue_found`, `not_applicable`, `needs_review`, `not_checked`, `error`) and list the ones that need attention first (`issue_found`, `inconsistent`, `no_evidence_found`, `partial_evidence`, `needs_review`) with check id and title.
 2. For details, `get_findings` with `run_id` and `finding_id`: give the rationale, then each evidence card as file, PDF page and the exact quote.
 
 ## How to word results

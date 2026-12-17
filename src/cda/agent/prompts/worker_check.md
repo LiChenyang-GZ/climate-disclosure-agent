@@ -1,4 +1,6 @@
 Check {id}: {title}
+Shape: {shape}
+Precondition: {precondition}
 
 Requirement:
 {requirement}
@@ -19,4 +21,4 @@ Compares documents: {cross_document}. Differences to look for: {inconsistency_ty
 
 Documents most likely to contain it: {preferred_documents}
 
-Minimum distinct searches before no_evidence_found: {min_searches}
+Minimum distinct searches before claiming absence: {min_searches}

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cda.checks.loader import default_check_set
 from cda.compare.facts import load_evidence, load_facts
 from cda.compare.normalise import normalise_scope, normalise_unit, reporting_period
+from cda.db.enums import PROPOSED_STATUSES
 from cda.db.models import AuditLog, Document, DocumentPart, Finding, Inconsistency, Run
 
 
@@ -58,6 +59,7 @@ def side(fact: dict[str, Any]) -> dict[str, Any]:
 
 
 async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
+    checks = default_check_set()
     facts = await load_facts(conn, run_id)
     findings = {
         r["id"]: dict(r)
@@ -112,23 +114,22 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
             return
         if fid in changes and changes[fid][0] == "inconsistent":
             return
-        if status == "needs_review" and old not in {
-            "evidence_found",
-            "partial_evidence",
-            "no_evidence_found",
-            "inconsistent",
-        }:
+        if status == "needs_review" and old not in PROPOSED_STATUSES:
+            return
+        if status == "inconsistent" and not checks.get(findings[fid]["check_id"]).allows_status(
+            status
+        ):
             return
         changes[fid] = (status, reason, kind)
 
     for fid, finding in findings.items():
         check = finding["check_id"]
-        if check == "A2" and finding["status"] == "inconsistent":
+        if check == "A2" and finding["status"] == "issue_found":
             evidence = await load_evidence(conn, fid)
             a = next((e for e in evidence if e["role"] == "side_a"), None)
             b = next((e for e in evidence if e["role"] == "side_b"), None)
-            if a and b:
-                flag("T1", a, b, "Worker flagged differing passages", fid)
+            if a:
+                flag("T1", a, b, "Weather effect lacks a matching physical risk", fid)
         if check == "S4" and (finding["status"] == "inconsistent" or fid in previous_t2):
             evidence = await load_evidence(conn, fid)
             a = next((e for e in evidence if e["role"] == "side_a"), None)
@@ -150,7 +151,7 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
             )
             request(fid, "needs_review", "t2_flag", "T2")
 
-    eligible = {c.id for c in default_check_set().checks if "T3" in c.inconsistency_types}
+    eligible = {c.id for c in checks.checks if "T3" in c.inconsistency_types}
     for a, b in combinations(facts, 2):
         if a["part_kind"] == b["part_kind"]:
             continue

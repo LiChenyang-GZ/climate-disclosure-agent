@@ -213,3 +213,23 @@ test.describe("New pack dialog (PRD 6.2)", () => {
     await expect(dialog.getByRole("button", { name: "Create" })).toBeEnabled();
   });
 });
+
+
+test("latest run includes short labels for issue checks", async ({ page }) => {
+  await mockApi(page, {
+    "GET /packs": () => ({
+      json: [pack({
+        latest_run: {
+          id: "run-1",
+          status: "final",
+          created_at: "2026-12-17T01:00:00Z",
+          counts: { no_issue_found: 1, issue_found: 2, not_applicable: 3 },
+        },
+      })],
+    }),
+  });
+  await page.goto("/");
+  for (const label of ["1 no issue", "2 issue", "3 n/a"]) {
+    await expect(page.getByTestId("pack-row")).toContainText(label);
+  }
+});

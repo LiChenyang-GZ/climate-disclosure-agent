@@ -13,6 +13,8 @@ from cda.api.errors import APIError
 from cda.api.routes.runs import wake
 from cda.api.service import finding_detail as finding_detail  # noqa: PLC0414
 from cda.api.service import finding_rows as finding_rows  # noqa: PLC0414
+from cda.checks.loader import default_check_set
+from cda.db.enums import FindingStatus
 from cda.db.models import (
     Finding,
     Pack,
@@ -30,16 +32,7 @@ async def get_finding(fid: UUID, conn: Conn, actor: Actor) -> dict[str, Any]:
 
 class ReviewInput(BaseModel):
     decision: Literal["accept", "change"]
-    new_status: (
-        Literal[
-            "evidence_found",
-            "partial_evidence",
-            "no_evidence_found",
-            "inconsistent",
-            "not_applicable",
-        ]
-        | None
-    ) = None
+    new_status: FindingStatus | None = None
     note: str = Field(min_length=1, max_length=2000)
     version: int = Field(ge=0)
 
@@ -68,14 +61,18 @@ async def review(fid: UUID, body: ReviewInput, conn: Conn, actor: Actor) -> dict
             "Finding changed; reload before reviewing",
             version=found["version"],
         )
-    if body.decision == "change" and (
-        body.new_status == "not_applicable" or len(body.note.strip()) < 10
-    ):
-        raise APIError(
-            422,
-            "unsupported_review",
-            "Stored reviews require a supported status and at least 10 note characters for changes",
-        )
+    if body.new_status is not None:
+        check = default_check_set().get(found["check_id"])
+        if not check.allows_status(body.new_status):
+            raise APIError(
+                422,
+                "unsupported_review",
+                f"{body.new_status} is not allowed for {check.id} ({check.shape})",
+            )
+        if len(body.note.strip()) < 10:
+            raise APIError(
+                422, "unsupported_review", "Status changes require at least 10 note characters"
+            )
     await conn.execute(
         insert(Review).values(
             finding_id=fid,

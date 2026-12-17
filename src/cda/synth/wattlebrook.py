@@ -231,7 +231,7 @@ def _answer_key(manifest: PackManifest) -> AnswerKey:
 
     def cell(
         check: CheckId,
-        status: Literal["found", "partial", "not_found", "inconsistent"],
+        status: Literal["found", "partial", "not_found", "inconsistent", "issue"],
         difficulty: Difficulty | None,
         tags: list[str],
         relief: Literal[
@@ -256,7 +256,9 @@ def _answer_key(manifest: PackManifest) -> AnswerKey:
                     )
                     for t in tags
                 ],
-                scanned=scans if status in ("not_found", "inconsistent") else [],
+                scanned=scans
+                if status in ("not_found", "inconsistent") or check in ("A2", "A3")
+                else [],
             )
         )
 
@@ -285,10 +287,10 @@ def _answer_key(manifest: PackManifest) -> AnswerKey:
         e for e in cells[-1].evidence if e.quote == manifest.locations["m2_price"].quote
     ).difficulty = "direct"
     cell("M3", "inconsistent", "split", ["m3", "m3_progress", "safeguard"])
-    cell("A1", "partial", "direct", ["disclaimer"])
-    cell("A2", "inconsistent", "split", ["flood", *(f"risk_table_row{i}" for i in range(4))])
+    cell("A1", "issue", "direct", ["disclaimer"])
+    cell("A2", "issue", "split", ["flood", *(f"risk_table_row{i}" for i in range(4))])
     cells[-1].evidence.append(evidence("flood_alternate", alternate=True))
-    cell("A3", "inconsistent", "direct", ["good_reference", "bad_web", "bad_third"])
+    cell("A3", "issue", "direct", ["good_reference", "bad_web", "bad_third"])
     cell("A4", "found", "table", [f"index_table_row{i}" for i in range(5)])
     issues = [
         Issue(
@@ -334,6 +336,7 @@ def _answer_key(manifest: PackManifest) -> AnswerKey:
             shared.get((e.document, e.pdf_page, e.quote), e) for e in issue.locations
         ]
     return AnswerKey(
+        key_version=2,
         documents=[
             Document(filename=ANNUAL, kind="annual"),
             Document(filename=SUPPLEMENT, kind="other"),

@@ -76,7 +76,9 @@ class CheckLLM:
                         (
                             "submit_finding",
                             {
-                                "status": "no_evidence_found"
+                                "status": "no_issue_found"
+                                if cid in {"A1", "A2", "A3"}
+                                else "no_evidence_found"
                                 if cid in self.review
                                 else "evidence_found",
                                 "rationale": "Located",
