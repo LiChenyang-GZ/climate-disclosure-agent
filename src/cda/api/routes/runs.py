@@ -34,6 +34,8 @@ async def create_run(
     )
     if not created:
         response.status_code = 200
+    elif body.method == "S":
+        response.status_code = 202
     return row
 
 

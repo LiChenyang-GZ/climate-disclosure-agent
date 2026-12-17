@@ -141,7 +141,7 @@ export interface SalesforceStatus {
   edition: string | null;
 }
 
-export type Method = "A" | "B" | "C";
+export type Method = "A" | "B" | "C" | "S";
 
 export interface RunOptions {
   checks: { id: string; title: string }[];

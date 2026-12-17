@@ -43,6 +43,7 @@ from cda.eval.retrieval_eval import evaluate_retrieval
 from cda.indexing.embed import BgeEmbedder, Embedder, HashEmbedder
 from cda.llm.cost import ModelTable
 from cda.llm.providers import make_llm
+from cda.methods.scan import run_prompt_sha256
 from cda.runner.events import EventSink
 from cda.tools.context import ToolContext
 from cda.tools.parts_sql import inventory
@@ -158,7 +159,29 @@ async def score_stored_run(
             default=run.started_at,
         )
         elapsed = (end - run.started_at).total_seconds() if end and run.started_at else 0
+        if run.method == "S":
+            selected = set(run.check_ids or [])
+            key = key.model_copy(
+                update={
+                    "cells": [cell for cell in key.cells if cell.check_id in selected],
+                    "planted_issues": [
+                        issue
+                        for issue in key.planted_issues
+                        if issue.type == "injection" or issue.check_id in selected
+                    ],
+                }
+            )
+            findings = [f for f in findings if f.check_id in selected]
         result = score_run(key, findings, issues, events, elapsed, parts, run.method)
+        if run.method == "S":
+            result["scan"] = {
+                event["check_id"]: {
+                    field: event["payload"][field]
+                    for field in ("candidates", "classified", "capped")
+                }
+                for event in events
+                if event["type"] == "scan_finished"
+            }
         result.update(
             run_id=str(run_id),
             method=run.method,
@@ -261,6 +284,7 @@ async def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                     keep_tool_results=args.keep_tool_results,
                 )
                 for method in args.methods.split(","):
+                    selected = cs.scan_ids() if method == "S" else None
                     for _ in range(args.repeats):
                         async with engine.begin() as conn:
                             await conn.execute(
@@ -274,9 +298,10 @@ async def evaluate(args: argparse.Namespace) -> dict[str, Any]:
                                     .values(
                                         pack_id=pid,
                                         method=method,
+                                        check_ids=selected,
                                         model_key=args.model,
                                         check_set_version=cs.version,
-                                        prompt_sha256=prompt_sha256(),
+                                        prompt_sha256=run_prompt_sha256(method),
                                         budget_usd=args.budget_usd,
                                         idempotency_key=str(uuid4()),
                                         created_by=uid,
@@ -293,10 +318,11 @@ async def evaluate(args: argparse.Namespace) -> dict[str, Any]:
         for rid in ids:
             score = await score_stored_run(engine, rid, args.pack, embedder=embedder)
             results["methods"].setdefault(score["method"], []).append(score)
-        if args.score_runs:
+        if args.score_runs or "S" in results["methods"]:
             scored = [r for runs in results["methods"].values() for r in runs]
             for field in ("model", "prompt_hash", "check_set_version"):
                 results[field] = ", ".join(sorted({r[field] for r in scored}))
+        if args.score_runs:
             results["repeats"] = {m: len(runs) for m, runs in results["methods"].items()}
         results["summaries"] = {
             m: {
@@ -323,7 +349,7 @@ def main(argv: list[str] | None = None) -> None:
         p.error("token cap must be positive")
     if args.keep_tool_results < 1:
         p.error("keep tool results must be at least 1")
-    if not methods or any(m not in ("A", "B", "C", "LC") for m in methods):
+    if not methods or any(m not in ("A", "B", "C", "LC", "S") for m in methods):
         p.error("unknown method")
     spend = (
         Decimal(0)

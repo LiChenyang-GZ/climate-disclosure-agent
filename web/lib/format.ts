@@ -85,10 +85,11 @@ export const FINDING_STATUS: Record<FindingStatus, string> = {
   error: "Error",
 };
 
-export const METHOD: Record<"A" | "B" | "C", string> = {
+export const METHOD: Record<"A" | "B" | "C" | "S", string> = {
   A: "Agentic search",
   B: "Classic RAG",
   C: "Agentic + semantic",
+  S: "Candidate scan (S)",
 };
 
 export function usd(value: number | string): string {

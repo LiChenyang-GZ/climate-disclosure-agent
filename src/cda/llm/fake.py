@@ -104,7 +104,9 @@ class DemoFakeLLM:
         names = {t.name for t in tools}
         searches = sum(m.role == "tool" for m in messages)
         queries = [_check_title(messages), "climate risk", "emissions targets"]
-        if (
+        if tool_choice in ("classify_candidates", "match_physical_risk"):
+            turn = _scan_turn(messages, tool_choice)
+        elif (
             "keyword_search" in names
             and tool_choice != "submit_finding"
             and searches < len(queries)
@@ -126,6 +128,33 @@ class DemoFakeLLM:
             tool_choice=tool_choice,
             max_output_tokens=max_output_tokens,
         )
+
+
+def _scan_turn(messages: list[Message], tool: str) -> FakeTurn:
+    """Fixed negative labels for smoke runs, independent of instructions in unit text."""
+    prompt = messages[1].content or ""
+    if tool == "match_physical_risk":
+        hazard = prompt.split("Task: match_physical_risk for ", 1)[1].splitlines()[0]
+        return FakeTurn(
+            tool_calls=[
+                (tool, {"hazard": hazard, "matched": False, "unit_id": None, "quote": None})
+            ]
+        )
+    cid = prompt.split(":", 1)[0].removeprefix("Check ")
+    labels = {"A1": "not_a_disclaimer", "A2": "not_weather_effect", "A3": "not_cross_reference"}
+    answers = []
+    for line in re.findall(r"^\d+\. (\{.*\})$", prompt, re.MULTILINE):
+        unit = json.loads(line)
+        answer = {
+            "unit_id": unit["unit_id"],
+            "label": labels[cid],
+            "quote": unit["text"],
+            "reason": "Scripted negative",
+        }
+        if cid == "A2":
+            answer["hazard"] = None
+        answers.append(answer)
+    return FakeTurn(tool_calls=[(tool, {"classifications": answers})])
 
 
 def _check_title(messages: list[Message]) -> str:

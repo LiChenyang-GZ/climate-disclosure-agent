@@ -133,6 +133,20 @@ async def test_search(api, monkeypatch, mode):
         assert data(result)["notice"] == NOTICE
 
 
+async def test_start_scan(api, monkeypatch):
+    pid = await setup_pack(api)
+    monkeypatch.setenv("CDA_MCP_USER", "alex")
+    args = {"pack_id": pid, "method": "S", "model_key": "luna", "idempotency_key": str(uuid4())}
+    async with create_connected_server_and_client_session(server(api)) as session:
+        for ids in (None, ["A1", "G1"]):
+            bad = await session.call_tool("start_check", {**args, "check_ids": ids})
+            assert bad.isError and data(bad)["error"] == "method_not_supported"
+        ids = ["A1", "A2", "A3"]
+        ok = data(await session.call_tool("start_check", {**args, "check_ids": ids}))
+        assert ok["created"] and ok["run"]["check_ids"] == ids
+        assert ok["run"]["method"] == "S"
+
+
 async def test_creation_and_rest_parity(api, monkeypatch):
     pid = await setup_pack(api)
     monkeypatch.setenv("CDA_MCP_USER", "alex")

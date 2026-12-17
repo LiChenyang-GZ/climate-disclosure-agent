@@ -73,6 +73,24 @@ async def test_pending_document_is_not_indexed(api):
     assert response.json()["error"] == "pack_not_indexed"
 
 
+@pytest.mark.parametrize("ids", [None, ["A1", "G1"]])
+async def test_scan_requires_issue_checks(api, ids):
+    response = await start(api, await indexed(api), method="S", check_ids=ids)
+    assert response.status_code == 422
+    assert response.json()["error"] == "method_not_supported"
+
+
+async def test_scan_queued(api):
+    from cda.methods.scan import scan_prompt_sha256
+
+    ids = ["A1", "A2", "A3"]
+    response = await start(api, await indexed(api), method="S", check_ids=ids)
+    assert response.status_code == 202
+    run = response.json()
+    assert run["check_ids"] == ids and run["prompt_sha256"] == scan_prompt_sha256()
+    assert (run["settings"]["scan_cap"], run["settings"]["scan_batch"]) == (400, 20)
+
+
 async def test_check_subset(api):
     pid = await indexed(api)
     response = await start(api, pid, key="subset", check_ids=["S1", "G1"])
@@ -181,7 +199,7 @@ async def test_run_options(api):
     assert [c["id"] for c in body["checks"]] == [c.id for c in default_check_set().checks]
     assert len(body["checks"]) == 15
     assert {m["key"] for m in body["models"]} == {"luna", "sol", "flash", "lite"}
-    assert body["methods"] == ["A", "B", "C"]
+    assert body["methods"] == ["A", "B", "C", "S"]
     for method in body["methods"]:
         for model in ("luna", "sol"):
             low, high = body["estimate_per_check_usd"][method][model]

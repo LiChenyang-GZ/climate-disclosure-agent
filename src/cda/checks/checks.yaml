@@ -17,7 +17,7 @@
 #
 # Wording rule: checks locate evidence; they never judge compliance.
 
-version: "2026.12.1"
+version: "2026.12.2"
 
 defaults:
   min_searches: 4
@@ -414,6 +414,34 @@ checks:
 
   - id: A1
     shape: absent
+    terms:
+      - "disclaim*"
+      - "rely"
+      - "relied"
+      - "reliance"
+      - "undue reliance"
+      - "no responsibility"
+      - "not responsible"
+      - "accept no"
+      - "accepts no"
+      - "does not accept"
+      - "no liability"
+      - "warranty"
+      - "warranties"
+      - "no guarantee"
+      - "not a guarantee"
+      - "not guarantee*"
+      - "representation"
+      - "representations"
+      - "forward-looking"
+      - "forward looking"
+      - "no assurance"
+      - "accuracy or completeness"
+      - "completeness or accuracy"
+      - "important notice"
+      - "investment decision*"
+      - "errors or omissions"
+      - "read in conjunction"
     title: No impermissible disclaimer
     pillar: asic_review
     source:
@@ -449,6 +477,31 @@ checks:
 
   - id: A2
     shape: every
+    terms:
+      - "flood*"
+      - "bushfire*"
+      - "wildfire*"
+      - "storm*"
+      - "cyclone*"
+      - "hail*"
+      - "drought*"
+      - "heatwave*"
+      - "weather"
+      - "climate event*"
+      - "extreme weather"
+      - "severe weather"
+      - "weather event*"
+      - "weather-related"
+      - "natural peril*"
+      - "natural hazard*"
+      - "natural catastrophe*"
+      - "catastrophe claims"
+      - "catastrophe losses"
+      - "catastrophe experience"
+      - "east coast low"
+      - "inundation"
+      - "emergency assistance"
+      - "tropical"
     precondition: >-
       The annual report or financial statements describe a financial effect of extreme weather
       or another physical climate event (for example flood, bushfire, storm, cyclone or drought
@@ -485,6 +538,30 @@ checks:
 
   - id: A3
     shape: every
+    terms:
+      - "refer*"
+      - "see page*"
+      - "see section*"
+      - "see note*"
+      - "see paragraph*"
+      - "see the"
+      - "set out in"
+      - "outlined in"
+      - "described in"
+      - "detailed in"
+      - "provided within"
+      - "provided in"
+      - "further information"
+      - "available at"
+      - "available on"
+      - "www."
+      - "http"
+      - "website"
+      - "incorporated by reference"
+      - "cross-reference*"
+      - "included in"
+      - "published on"
+      - "appendix"
     title: Cross-references specify document and section and point to entity-published documents
     pillar: asic_review
     source:

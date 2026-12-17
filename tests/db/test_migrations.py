@@ -183,6 +183,38 @@ async def test_check_shape_statuses(db, rows, status):
     )
 
 
+def change_scan_method(connection, direction):
+    from importlib import import_module
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    migration = import_module("cda.db.migrations.versions.0014_method_s")
+    assert migration.down_revision == "0013_check_shapes"
+    with Operations.context(MigrationContext.configure(connection)):
+        getattr(migration, direction)()
+
+
+@pytest.mark.db
+async def test_scan_upgrade_downgrade(db, rows):
+    from sqlalchemy.exc import IntegrityError
+
+    sql = text("UPDATE runs SET method='S' WHERE id=:run")
+    await db.run_sync(change_scan_method, "downgrade")
+    with pytest.raises(IntegrityError):
+        async with db.begin_nested():
+            await db.execute(sql, rows)
+    await db.run_sync(change_scan_method, "upgrade")
+    await db.execute(sql, rows)
+
+
+@pytest.mark.db
+async def test_scan_downgrade_in_use(db, rows):
+    await db.execute(text("UPDATE runs SET method='S' WHERE id=:run"), rows)
+    with pytest.raises(RuntimeError, match="downgrade.*S"):
+        await db.run_sync(change_scan_method, "downgrade")
+
+
 def downgrade_shapes(connection):
     from importlib import import_module
 

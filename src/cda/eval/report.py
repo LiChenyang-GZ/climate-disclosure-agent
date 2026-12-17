@@ -90,6 +90,20 @@ def render_report(results: dict[str, Any]) -> str:
                 )
                 + " |"
             )
+        if "S" in methods:
+            lines += [
+                "",
+                "## Method S scans",
+                "",
+                "| Run | Check | Candidates | Classified | Capped |",
+                "|---|---|---|---|---|",
+            ]
+            for index, run in enumerate(methods["S"], 1):
+                for cid, counts in sorted(run["scan"].items()):
+                    lines.append(
+                        f"| {index} | {cid} | {counts['candidates']} | {counts['classified']} | "
+                        f"{'yes' if counts['capped'] else 'no'} |"
+                    )
         lines += [
             "",
             "## Injection gate" + (" — agreement with the reference answers" if real else ""),

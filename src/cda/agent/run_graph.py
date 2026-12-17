@@ -5,7 +5,7 @@ from collections.abc import Coroutine
 from contextvars import Context
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Literal, TypedDict, cast
+from typing import Any, Literal, TypedDict
 from uuid import UUID
 
 from langchain_core.runnables import RunnableConfig
@@ -17,14 +17,13 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from cda.agent.hooks import Comparer, EventSink, noop_comparer, noop_sink
-from cda.agent.prompts import prompt_sha256
 from cda.agent.run_budget import RunBudget
 from cda.agent.run_settings import RunSettings
 from cda.agent.state import WorkerResult
 from cda.agent.store import store_finding
 from cda.agent.worker_graph import WorkerDeps, run_worker
 from cda.checks.loader import load_check_set
-from cda.db.enums import RunStatus
+from cda.db.enums import RUN_METHODS, RunStatus
 from cda.db.models import Finding, Review, Run
 from cda.indexing.embed import Embedder
 from cda.llm.client import LLMClient
@@ -32,6 +31,7 @@ from cda.llm.cost import ModelTable
 from cda.llm.types import LLMAuthError, LLMResponse, Message, ToolSpec
 from cda.methods.long_context import LongContextPack, build_pack, run_long_context
 from cda.methods.method_b import run_method_b
+from cda.methods.scan import run_prompt_sha256, run_scan
 from cda.tools.context import ToolContext
 
 
@@ -53,6 +53,8 @@ class RunDeps:
     b_min_vector_score: float | None = None
     lc_scope: Literal["pack", "sustainability"] = "pack"
     lc_max_prompt_tokens: int = 200_000
+    scan_cap: int = 400
+    scan_batch: int = 20
     keep_tool_results: int = 3  # D15, D59
     reraise: tuple[type[BaseException], ...] = ()
 
@@ -131,11 +133,15 @@ async def run_run(engine: AsyncEngine, run_id: UUID, *, deps: RunDeps) -> RunSta
                 return {}
             error = (
                 "method_not_supported"
-                if r.method not in ("A", "B", "C", "LC")
+                if r.method not in RUN_METHODS
+                or (
+                    r.method == "S"
+                    and (not r.check_ids or not set(r.check_ids) <= set(cs.scan_ids()))
+                )
                 else "check_set_changed"
                 if r.check_set_version != cs.version
                 else "prompt_changed"
-                if r.prompt_sha256 != prompt_sha256()
+                if r.prompt_sha256 != run_prompt_sha256(r.method)
                 else None
             )
             if error is None:
@@ -229,7 +235,7 @@ async def run_run(engine: AsyncEngine, run_id: UUID, *, deps: RunDeps) -> RunSta
                         user_id=r.created_by,
                         pack_id=r.pack_id,
                         run_id=run_id,
-                        method=cast(Literal["A", "B", "C", "LC"], r.method),
+                        method=r.method,
                         embedder=deps.embedder,
                         budget=budget,
                         emit=deps.emit,
@@ -243,7 +249,14 @@ async def run_run(engine: AsyncEngine, run_id: UUID, *, deps: RunDeps) -> RunSta
                     # T11 state contains a live connection. Do not inherit the outer
                     # graph's checkpoint context into that ephemeral worker graph.
                     worker_call: Coroutine[Any, Any, WorkerResult]
-                    if r.method == "LC":
+                    if r.method == "S":
+                        worker_call = run_scan(
+                            worker_deps,
+                            cs.get(cid),
+                            scan_cap=settings.scan_cap,
+                            scan_batch=settings.scan_batch,
+                        )
+                    elif r.method == "LC":
                         async with lc_pack_lock:
                             if not lc_pack_loaded:
                                 lc_pack = await build_pack(
