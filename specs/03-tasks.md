@@ -69,6 +69,11 @@ Section numbers refer to `02-design.md`; D-numbers to its decision digest (§15)
 | T25 | openai (Responses API) | §1, §7 | D46, D66, D78 |
 | T26 | pymupdf | §5 | D33, D52, D70 |
 | T31 | google-genai | §1, §7 | D46, D78, D89, D90 |
+| T35 | pyyaml, pydantic, alembic | §16.1 | D88, D93 |
+| T36 | pyyaml, pydantic, alembic | §16.2 | D58, D88, D93, D94 |
+| T38 | stdlib, pydantic | §16.3 | D93, D95 |
+| T43 | reportlab | §13, §16.4 | D76, D96 |
+| T37 | pyyaml, hypothesis | §13, §16.4 | D48, D54, D96 |
 | T20 | fastapi, sse-starlette | §11 | D24, D44, D50 |
 | T21 | langfuse | §1 | D25 |
 | T22 | mcp (Python SDK, stdio) | §12 | D13, D51 |
@@ -115,6 +120,20 @@ Started 27 Oct 2026. Claude writes code and tests directly on `task/<ID>` branch
 | X6 | README (comparison table from real runs), five screenshots, three-minute video script | all | normal | 9.1, 9.3 | P6 |
 
 Batches: P1 = U1, U2 · P2 = U3, U4 · P3 = U5 · P4 = X1, X4, X5 · P5 = X2, X3 · P6 = X6.
+
+## Phase 3 — check shapes, elements and evaluation v2 (from 17 Dec 2026)
+
+Decided with Christy on 17 Dec (D93–D97, design §16). Codex (`gpt-6.3-astra`, high) writes code and tests; Claude writes specs, the element list, term lists and element-level reference answers, and reviews. Paid runs and Codex only before 20 Dec or on 5–7 Jan.
+
+| ID | Task | Depends on | Tier | Decisions |
+|---|---|---|---|---|
+| T35 | Check shapes (`present` / `absent` / `every`), precondition, new statuses `no_issue_found`, `issue_found`, `not_applicable`; A1 on the REP 839 literal definition; prompts, finding rules, migration, API / exports / UI labels, answer-key statuses | T28, T32 | strict | D93 |
+| T36 | Elements per present-shape check, element answers in `submit_finding` (methods A, B, C, LC), decision table in code, per-element reliefs and preconditions, storage and API / exports / UI; element-level answer-key format | T35 | strict | D94 |
+| T38 | Layer 2 (method S) for A1–A3: term lists, full-pack candidate scan, batched classification, A2 pairing, candidate cap and counts; `run_eval` method S | T35 | strict | D95 |
+| T43 | Wattlebrook: 3–5 cases per failure mode, G2 ambiguity removed, 2–3 unambiguous absent elements; element-level answer key | T36 | normal | D96 |
+| T37 | Evaluation v2: element evidence location, false present vs miss, deletion test, failure-mode breakdown, candidate recall, Hypothesis quote invariant, memorisation test, paired comparison | T36, T38, T43 | normal | D96 |
+
+Order: T35 → (T36 ∥ T38) → T43 → T37. After T37: agent coverage by result location and search totals / page-range search (strict, note 13 items 2, 16, 17), then T39–T42 from the owner's plan.
 
 ## Estimated OpenAI spend (Phase 1 coding)
 

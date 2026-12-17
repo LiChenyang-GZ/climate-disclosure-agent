@@ -2,7 +2,7 @@
 
 This is the source of truth for **how** the system is built. `01-requirements.md` says what it does; `03-tasks.md` says in what order it is built. If code and this file disagree, raise it in the PR — do not silently pick one.
 
-Decisions are numbered **D1–D92**. Task specs cite them by number (e.g. "follow D35, D58").
+Decisions are numbered **D1–D97**. Task specs cite them by number (e.g. "follow D35, D58").
 
 ## 1. Tech stack
 
@@ -169,6 +169,8 @@ build_prompt → call_model → (tool call?) ─yes→ run_tool → update_state
 - Model settings (D78, replacing D18 and the seed part of D48): the Responses API rejects `temperature` and `seed` for both models, so neither is sent; `reasoning.effort` comes from `config/models.yaml` (luna `none`, sol `low`); `llm_calls` keeps its columns, with temperature and seed stored as NULL. Run-to-run variation is measured by the 3 repeats (D48). Shared system prompt first for prompt caching (D27). Prompts are files under `agent/prompts/`; their SHA-256 is stored on the run (D39).
 - Reasoning goes in `rationale` only; no separate long chain-of-thought output (D30).
 
+From T35 on, check shapes, element answers and layer 2 change what a worker submits and how status is decided: see §16 (D93–D95).
+
 ## 8. Run graph (T12)
 `load_checks → Send(check) ×15 with max_concurrency=5 (D16, D45) → compare (T13) → if any Needs review: interrupt (wait for human) → finalise`. Postgres checkpointer (D23). Statuses per requirements. Errors: 429 → exponential backoff, max 3 retries (D20); 401 → fail the whole run immediately (D21).
 
@@ -221,6 +223,8 @@ Stdio, local only. Calls the same Python functions as the API, including permiss
 - Synthetic company (D76): Wattlebrook's pack has the same shape as the real ones: an annual report PDF that contains the sustainability report as a page-range part, plus a separate supplement PDF; its `parts.yaml` is committed. Cross-document checks and per-part coverage are therefore exercised in CI.
 - CI on every push: unit tests, parse tests, fake-LLM flow tests, keyword-retrieval recall on the synthetic company — no paid calls. Full eval is manual (D56).
 - Inconsistency metrics (D74): recall is reported on the synthetic company only; on real companies report only how many differences were flagged and how many a human confirmed.
+
+From T37 on, the evaluation follows §16.4 (D96): element-level evidence location is the main metric and status agreement is secondary.
 
 ## 14. Testing rules
 - No test calls OpenAI. Use `llm/fake.py`: a scripted fake that returns a given sequence of tool calls.
@@ -325,3 +329,69 @@ Full reasoning (Chinese) is in the owner's notes; this is the binding summary.
 | 90 | Gemini is a second provider behind `LLMClient`: `provider` per model key; the SDK reads its own key or Vertex AI settings; thought signatures ride on `ToolCall` but stay out of fingerprints and stored responses; only the first function call is kept; 401 / 402 / 403 fail fast. Offline tests only until a real key is available |
 | 91 | A run stops (`failed` / `llm_unavailable`) after 3 checks in a row end with model retries exhausted; finished findings stay; no automatic resume (note 13, item 28; design 11.5 #16) |
 | 92 | Pages with no readable text are derived from stored units (no paragraph or table-row unit on that page) and shown on the pack, in the API and in exports; the parser is unchanged and the agent's tools are not told yet (note 13, items 3 and 49) |
+| 93 | Checks have a shape: `present` (G1–G2, S1–S5, R1, M1–M3, A4), `absent` (A1) or `every` (A2, A3), and may have a precondition (A2: the annual report describes a weather-related financial effect). New statuses: `no_issue_found` and `issue_found` for absent/every checks, `not_applicable` when a precondition fails. A1 follows REP 839 literally (no forward-looking exception); an impermissible disclaimer is the evidence of `issue_found`, which removes the clash between A1's `does_not_count` and the system prompts (Christy, 17 Dec) |
+| 94 | Present-shape checks are split into 3–6 numbered elements (required / optional; required = "shall disclose" in AASB S2; materiality not judged). The model answers each element `present` / `absent` / `unclear` with quotes; code computes the status from a decision table; reliefs and preconditions apply per element; `unclear` counts as absent; `proposed_status` keeps the model's view. Reference answers become element-level (Claude labels, Christy spot-checks about 20 rows) (Christy, 17 Dec) |
+| 95 | Layer 2 (method S) for A1–A3: a versioned term list per check; code scans every unit of every part and the model classifies the candidates in batches; status per D93; the report states candidates found and classified; candidate recall is measured. S is compared with A/B/C/LC on A1–A3 and is the product default there. Routing of layers 1 and 3 is deferred until a baseline exists on the new metrics; agent coverage by result location (note 13, item 17) follows later as a strict task (Christy, 17 Dec) |
+| 96 | Evaluation v2: element-level evidence location (page and unit hit) is the main metric; status agreement is secondary and always shown next to the always-found baseline; evidence-deletion test (remove an element's reference units, expect a flip to absent or unclear); failure-mode breakdown with 3–5 synthetic cases per mode; false-present and miss reported separately; verification (quote found) and validation (evidence meets the element) reported separately; a Hypothesis invariant for quote verification; a memorisation test with no report; 3 repeats with paired per-cell comparison. Test set: 2 new unseen companies labelled after the elements are frozen; if not done by 7 Jan 2027, fall back to stating in the README that the old test set was seen while definitions changed (Christy, 17 Dec) |
+| 97 | Work plan from 17 Dec 2026: Codex (`gpt-6.3-astra`, reasoning `high`, ChatGPT login and credits) writes code and tests for T35–T38 and T43; the $100 OpenAI API credit (expires 7 Jan 2027) pays for evaluation runs only; paid runs and Codex only before 20 Dec or on 5–7 Jan (Christy, 17 Dec) |
+
+## 16. Check shapes, elements, layer 2 and evaluation v2 (D93–D97)
+
+Decided with Christy on 17 Dec 2026 (design discussion of notes 13, 14 and 16). Built by T35 (shapes and statuses), T36 (elements), T38 (layer 2), T43 (synthetic failure-mode cases) and T37 (evaluation v2).
+
+### 16.1 Shapes and statuses (D93, T35)
+- Every check in `checks.yaml` gets `shape`:
+  - `present`: the report must contain something. G1, G2, S1–S5, R1, M1, M2, M3, A4.
+  - `absent`: the report must not contain something. A1.
+  - `every`: every instance of something must meet a condition. A2 (every weather-related financial effect in the annual report has a matching climate risk), A3 (every cross-reference names the document and section and points to an entity-published document).
+- A check may have a `precondition` (text the worker must establish first). A2: the annual report or financial statements describe a financial effect of extreme weather or another physical climate event. If the precondition fails, the status is `not_applicable`; the rationale says how this was established, and the "no evidence" coverage rule (D58) applies to that claim.
+- Statuses a worker may submit, by shape:
+
+  | Shape | Statuses |
+  |---|---|
+  | present | `evidence_found`, `partial_evidence`, `no_evidence_found`, `inconsistent` |
+  | absent | `no_issue_found`, `issue_found` |
+  | every | `no_issue_found`, `issue_found`, `not_applicable` (only if the check has a precondition) |
+
+  Code-set statuses (`needs_review`, `error`, `not_checked`) are unchanged; `proposed_status` (D88) accepts every submittable status.
+- `issue_found` needs at least one verified quote: the offending text. For A2 the weather effect is `side_a` and the climate-report text it should match (if any) is `side_b`; a mismatch that used to be `inconsistent` (T1) is now `issue_found`, and the T1 / T5 flags are still recorded in `inconsistencies` but never set `inconsistent` on an absent or every check. `inconsistent` stays for present checks (T3, T4). `no_issue_found` lists what was examined (quotes of the acceptable disclaimers or cross-references); it may have no quotes only when nothing was found, and then D58 coverage applies as for `no_evidence_found`.
+- A1 uses the REP 839 literal definition written in the owner's note 12, section 2 (no "limited to forward-looking statements" exception; the "by analogy RG 228" reference is removed). Impermissible wording is the evidence for `issue_found`; it is no longer listed under `does_not_count`, so the check and the system prompts no longer disagree.
+- Display: `no_issue_found` "No issue found", `issue_found` "Issue found", `not_applicable` "Not applicable". Salesforce follow-ups (D85) include `issue_found`.
+- Answer keys gain `no_issue` and `issue` as expected statuses; `not_applicable` already exists (D71).
+
+### 16.2 Elements and the decision table (D94, T36)
+- Each `present` check lists 3–6 elements in `checks.yaml`: `id` (`M3.1` …), `text`, `required: true|false`, optional `precondition`, optional `reliefs` (ids from `allowed_reliefs`). Required means "shall disclose" in AASB S2 (or the law / ASIC source cited); examples and guidance are optional. Materiality is not judged. The element list is written by Claude from the source text and reviewed by Christy.
+- The worker submits one answer per element: `present` (with at least one verified quote), `absent`, `unclear`, `relief` (with a relief id and a quote), or `not_applicable` (precondition failed, with rationale). Several elements may use different reliefs (note 13, item 14).
+- Status from the answers of required elements, by code: all present or relieved → `evidence_found`; some → `partial_evidence`; none → `no_evidence_found`; all not applicable → `not_applicable`. `unclear` counts as absent for the status and is shown as "unclear". Optional elements never change the status. The model may still give its overall view, stored as `proposed_status` when it differs.
+- D58 applies per element: an `absent` answer on a required element needs the check's searches and coverage, otherwise the element becomes `unclear` and the finding `needs_review` with reason `insufficient search`.
+- Element answers are stored per finding (table and API shape in the T36 spec) and shown in API, MCP, exports and the UI.
+- Reference answers become element-level: per pack, per element, `present | absent | relief | not_applicable`, with evidence (part, pdf_page, quote) for present. Claude labels Wattlebrook and the 4 real companies, starting from the company's own index tables where present (Woodside AASB S2 index, CBA appendix section 7); Christy spot-checks about 20 rows; the key is then frozen.
+
+### 16.3 Layer 2 for A1–A3: method S (D95, T38)
+- Each absent/every check has a `terms` list in `checks.yaml`, versioned with the check set.
+- Code scans every paragraph and table-row unit of every part of every document in the pack (not only the sustainability part) and takes units containing a term as candidates.
+- The model classifies candidates in batches (default 20 per call):
+  - A1: does this disclaimer apply to the sustainability report; is it type (1) "do not rely", type (2) "no responsibility or warranty for accuracy", or acceptable.
+  - A2: is this a financial effect of a weather or physical climate event; if yes, the matching physical risk is looked up in the sustainability part.
+  - A3: is this a cross-reference for mandatory information; does it name the document and section or page; is the target entity-published.
+- Status per §16.1. The finding states "N candidates found, N classified"; a per-check candidate cap (default 200) applies, and hitting it is stated, never silent.
+- Evaluation reports candidate recall: the share of reference evidence units that were candidates; a low value means the term list needs more words.
+- S is a fifth method in `run_eval`, used for A1–A3 only and compared with A, B, C and LC there; the product default for A1–A3 is S.
+- Layer 1 (LC for in-section present checks) and layer 3 (agent for cross-document or unclear cases) are not routed automatically until a baseline on the new metrics exists. Agent coverage counted by where results landed, search totals and page-range search (note 13, items 2, 16, 17) follow as strict tasks after T37.
+
+### 16.4 Evaluation v2 (D96, T37 and T43)
+- Main metric: element-level evidence location. For each `present` reference element, did the system cite a unit on a reference page (page hit) or the reference unit itself (unit hit). The always-found baseline scores 0 here because it cites nothing.
+- Status agreement stays as a secondary metric and is always shown with the always-found baseline.
+- Errors are split: false present (system says present or no issue; reference says absent or issue) and miss (the reverse), reported separately.
+- Verification (each quote found verbatim, already enforced) and validation (the evidence actually meets the element; later measured by the LLM judge, T41) are reported separately. Citations not in the reference key are not counted as wrong (note 13, item 39).
+- Evidence-deletion test: remove an element's reference units from the index (for LC, from the prompt text) and rerun that check; the element should flip to absent or unclear. Report the flip rate per method.
+- Failure modes, each with 3–5 targeted synthetic cases in Wattlebrook (T43) and a separate rate in the report: missed requirement; wording trusted without data; information found in only one place; evidence found but no conclusion; steered by injected instructions (existing hard gate); contradictory statements. T43 also removes the G2 ambiguity and adds 2–3 unambiguous "really absent" elements (note 13, item 41).
+- Property test (Hypothesis): every quote that passes verification occurs verbatim in the source text.
+- Memorisation test: ask the model about 5–10 elements of real companies without the report; report how many it answers correctly.
+- Each method runs 3 times; methods are compared cell by cell (paired), with p-values reported whether or not significant.
+- Test set: once the elements and key are frozen, 2 new companies (different industries, not seen before) are labelled the same way and run once. If this is not done by 7 Jan 2027, the README states that the old test set (IAG, Woodside, CBA) was seen while definitions changed, and all real-company results are called development results.
+
+### 16.5 Work plan (D97)
+- Codex runs `gpt-6.3-astra` with `model_reasoning_effort=high`, logged in with Christy's ChatGPT account; it writes code and tests together. Usage is recorded as Codex credits, not priced from `config/models.yaml`.
+- The $100 OpenAI API credit (expires 7 Jan 2027) pays for the project's own runs only.
+- Christy is away 20 Dec 2026 – 5 Jan 2027: no Claude, OpenAI or Codex use then. Paid runs and Codex runs happen before 20 Dec or on 5–7 Jan.
