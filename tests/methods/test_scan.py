@@ -162,11 +162,14 @@ async def test_cap(monkeypatch, issue):
         "check_id": "A1",
         "candidates": 230,
         "classified": 200,
+        "unclassified": 0,
         "capped": True,
         "batches": 10,
         "retries": 0,
     }
-    assert result.rationale.startswith("Scanned 2 parts: 230 candidates found, 200 classified.")
+    assert result.rationale.startswith(
+        "Scanned 2 parts: 230 candidates found, 200 classified, 0 unclassified."
+    )
 
 
 async def test_batches(monkeypatch):
@@ -183,32 +186,183 @@ async def test_batches(monkeypatch):
         assert strict_tool_schema(req["tools"][0])["function"]["strict"]
 
 
-@pytest.mark.parametrize("fault", ["missing", "duplicate", "foreign", "extra", "quote", "label"])
+@pytest.mark.parametrize(
+    "fault", ["missing", "duplicate", "foreign", "quote", "null_quote", "label", "missing_id"]
+)
 @pytest.mark.parametrize("recovered", [False, True])
 async def test_invalid_batch(monkeypatch, fault, recovered):
-    a, b = row(), row()
+    a, b = row("Disclaimer about future plans."), row()
     bad = {
-        "missing": [answer(a)],
-        "duplicate": [answer(a), answer(a)],
-        "foreign": [answer(a), answer(row())],
-        "extra": [answer(a), answer(b), answer(row())],
-        "quote": [answer(a), {**answer(b), "quote": "Not in this paragraph."}],
-        "label": [answer(a), answer(b, "cross_reference_ok")],
+        "missing": [],
+        "duplicate": [answer(b), answer(b, "issue_do_not_rely")],
+        "foreign": [answer(row())],
+        "quote": [{**answer(b), "quote": "Not in this paragraph."}],
+        "null_quote": [{**answer(b), "quote": None}],
+        "label": [answer(b, "cross_reference_ok")],
+        "missing_id": [{"label": "acceptable", "quote": b["text"], "reason": "Reviewed"}],
     }[fault]
     result, event, fake = await execute(
         monkeypatch,
-        [a, b],
-        [batch(*bad), batch(answer(a), answer(b)) if recovered else batch(*bad)],
+        [b, a],
+        [batch(answer(a), *bad), batch(answer(b)) if recovered else batch(*bad)],
     )
     assert len(fake.requests) == event["retries"] + 1 == 2
-    assert "error" in fake.requests[1]["messages"][-1].content.lower()
+    retry = fake.requests[1]["messages"]
+    assert "error" in retry[-1].content.lower()
+    assert str(b["id"]) in retry[1].content and str(a["id"]) not in retry[1].content
+    assert a["text"] not in retry[1].content
     assert result.tokens_in == 200 and result.cost_usd > 0
     if recovered:
         assert result.status == "no_issue_found" and result.confidence == "high"
-        assert event["classified"] == 2
+        assert (event["classified"], event["unclassified"]) == (2, 0)
+        assert [e.unit_id for e in result.evidence] == [b["id"], a["id"]]
+    else:
+        assert (result.status, result.needs_review_reason) == (
+            "needs_review",
+            "unclassified_candidates",
+        )
+        assert result.proposed_status == "no_issue_found" and result.confidence == "low"
+        assert (event["classified"], event["unclassified"]) == (1, 1)
+        assert [e.unit_id for e in result.evidence] == [a["id"]]
+
+
+async def test_extra_id_cannot_create_evidence(monkeypatch):
+    u = row()
+    turns = [batch(answer(u), answer(row(), "issue_no_responsibility"))]
+    result, event, _ = await execute(monkeypatch, [u], turns)
+    assert result.status == "no_issue_found"
+    assert [e.unit_id for e in result.evidence] == [u["id"]]
+    assert event["retries"] == event["unclassified"] == 0
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        FakeTurn(),
+        FakeTurn(tool_calls=[("classify_candidates", "{")]),
+        FakeTurn(tool_calls=[("classify_candidates", {"classifications": None})]),
+    ],
+)
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_unusable_call(monkeypatch, bad, recovered):
+    u = row()
+    result, event, _ = await execute(
+        monkeypatch, [u], [bad, batch(answer(u)) if recovered else bad]
+    )
+    assert event["retries"] == 1 and result.tokens_in == 200 and result.cost_usd > 0
+    if recovered:
+        assert result.status == "no_issue_found" and event["classified"] == 1
     else:
         assert (result.status, result.needs_review_reason) == ("error", "invalid_output")
-        assert event["classified"] == 0 and not result.evidence
+        assert not result.evidence and event["classified"] == 0
+
+
+@pytest.mark.parametrize("issue", [True, False])
+async def test_missing_id_on_retry_continues_next_batch(monkeypatch, issue):
+    a, b, c = [row("Refer to page 6.", "sustainability") for _ in range(3)]
+    label = "issue_third_party" if issue else "cross_reference_ok"
+    turns = [
+        batch(answer(a, label), {**answer(b, "cross_reference_ok"), "quote": "Wrong page."}),
+        batch(),
+        batch(answer(c, "cross_reference_ok")),
+    ]
+    result, event, fake = await execute(monkeypatch, [a, b, c], turns, "A3", scan_batch=2)
+    assert "quote_not_found" in fake.requests[1]["messages"][-1].content
+    assert event == {
+        "check_id": "A3",
+        "candidates": 3,
+        "classified": 2,
+        "unclassified": 1,
+        "capped": False,
+        "batches": 2,
+        "retries": 1,
+    }
+    assert result.rationale.startswith(
+        "Scanned 2 parts: 3 candidates found, 2 classified, 1 unclassified."
+    )
+    assert result.status == ("issue_found" if issue else "needs_review")
+    assert result.needs_review_reason == (None if issue else "unclassified_candidates")
+    assert result.proposed_status == (None if issue else "no_issue_found")
+    assert [e.unit_id for e in result.evidence] == ([a["id"]] if issue else [a["id"], c["id"]])
+
+
+@pytest.mark.parametrize("unusable_first", [True, False])
+async def test_one_unusable_call_and_one_partial_batch(monkeypatch, unusable_first):
+    a, b = row("weather"), row("Flood losses")
+    partial = batch(answer(a, "not_weather_effect"), answer(b, "weather_effect", hazards=[]))
+    turns = [FakeTurn(), partial] if unusable_first else [partial, FakeTurn()]
+    result, event, _ = await execute(monkeypatch, [a, b], turns, "A2")
+    assert result.status == "needs_review" and result.proposed_status == "not_applicable"
+    assert result.needs_review_reason == "unclassified_candidates"
+    assert (event["classified"], event["unclassified"]) == (1, 1)
+
+
+@pytest.mark.parametrize(
+    ("cid", "label", "text"),
+    [
+        ("A1", "not_a_disclaimer", "Important notice"),
+        ("A1", "out_of_scope", "Auditor disclaimer"),
+        ("A2", "not_weather_effect", "weather"),
+        ("A3", "not_cross_reference", "See page 2"),
+    ],
+)
+@pytest.mark.parametrize("quote", [None, "See page 2 for additional information."])
+async def test_negative_labels_ignore_quotes(monkeypatch, cid, label, text, quote):
+    u = row(text, "sustainability" if cid == "A3" else "annual")
+    result, event, fake = await execute(
+        monkeypatch, [u], [batch({**answer(u, label), "quote": quote})], cid
+    )
+    assert event["classified"] == 1 and event["retries"] == 0
+    assert not result.evidence
+    assert result.status == ("not_applicable" if cid == "A2" else "no_issue_found")
+    req = fake.requests[0]
+    params = strict_tool_schema(req["tools"][0])["function"]["parameters"]
+    item = params["properties"]["classifications"]["items"]["$ref"].split("/")[-1]
+    assert {"type": "null"} in params["$defs"][item]["properties"]["quote"]["anyOf"]
+    assert "null" in req["messages"][0].content.split("\nA1\n")[0]
+
+
+@pytest.mark.parametrize("boundary", ["next", "different_document", "intervening"])
+async def test_quote_spans_only_next_unit_in_document(monkeypatch, boundary):
+    a = row("See page 12 of the", "sustainability")
+    b = row("annual report.", "sustainability")
+    rows = [a, b]
+    if boundary != "different_document":
+        b["document_id"] = a["document_id"]
+    if boundary == "intervening":
+        rows.insert(1, {**row("unrelated text"), "document_id": a["document_id"]})
+    quote = "See page 12 of the annual report."
+    turn = batch({**answer(a, "cross_reference_ok"), "quote": quote})
+    result, event, _ = await execute(monkeypatch, rows, [turn, turn], "A3")
+    if boundary == "next":
+        assert result.status == "no_issue_found" and event["retries"] == 0
+        assert result.evidence[0].quote == quote and result.evidence[0].spans_next
+    else:
+        assert result.status == "needs_review" and not result.evidence
+
+
+@pytest.mark.parametrize("whole", [True, False])
+async def test_short_evidence_must_cover_entire_unit(monkeypatch, whole):
+    u = row("weather" if whole else "weather losses")
+    turn = batch({**answer(u, "weather_effect", hazards=["other"]), "quote": "weather"})
+    result, event, _ = await execute(monkeypatch, [u], [turn, turn], "A2")
+    if whole:
+        assert result.status == "issue_found" and event["retries"] == 0
+        assert result.evidence[0].quote == "weather" and not result.evidence[0].spans_next
+    else:
+        assert result.status == "needs_review" and not result.evidence
+
+
+async def test_physical_risk_quote_spans_next_unit(monkeypatch):
+    a, b = row("Flood losses"), row("Flooding is a", "sustainability")
+    c = {**row("physical threat.", "sustainability"), "document_id": b["document_id"]}
+    turns = [
+        batch(answer(a, "weather_effect", hazards=["flood"])),
+        risk({**b, "text": "Flooding is a physical threat."}),
+    ]
+    result, _, _ = await execute(monkeypatch, [a, b, c], turns, "A2")
+    assert result.status == "no_issue_found"
+    assert result.evidence[1].role == "side_b" and result.evidence[1].spans_next
 
 
 async def test_disclaimer_issue(monkeypatch):
@@ -250,11 +404,14 @@ async def test_no_candidates(monkeypatch):
     result, event, fake = await execute(monkeypatch, [row("Other text")], [])
     assert not result.evidence and not fake.requests
     assert result.status == "no_issue_found" and result.confidence == "high"
-    assert result.rationale.startswith("Scanned 2 parts: 0 candidates found, 0 classified.")
+    assert result.rationale.startswith(
+        "Scanned 2 parts: 0 candidates found, 0 classified, 0 unclassified."
+    )
     assert event == {
         "check_id": "A1",
         "candidates": 0,
         "classified": 0,
+        "unclassified": 0,
         "capped": False,
         "batches": 0,
         "retries": 0,
@@ -283,7 +440,7 @@ async def test_pairing(monkeypatch, matched):
     fire = row("Bushfire risk", "sustainability")
     floods = [row(f"Flood risk {i}.", "sustainability") for i in range(31)]
     turns = [
-        batch(*(answer(u, "weather_effect", hazard="flood") for u in effects)),
+        batch(*(answer(u, "weather_effect", hazards=["flood"]) for u in effects)),
         risk(floods[0] if matched else None),
     ]
     result, event, fake = await execute(monkeypatch, effects + [fire] + floods, turns, "A2")
@@ -316,7 +473,7 @@ async def test_pairing(monkeypatch, matched):
 async def test_risk_vocabulary(monkeypatch, hazard, description):
     effect = row("Weather event losses increased.")
     disclosure = row(f"{description} threatens our operations.", "sustainability")
-    turns = [batch(answer(effect, "weather_effect", hazard=hazard)), risk(disclosure, hazard)]
+    turns = [batch(answer(effect, "weather_effect", hazards=[hazard])), risk(disclosure, hazard)]
     result, event, fake = await execute(monkeypatch, [effect, disclosure], turns, "A2")
     assert event["candidates"] == event["classified"] == 1
     assert str(disclosure["id"]) in fake.requests[1]["messages"][1].content
@@ -330,7 +487,7 @@ async def test_risk_vocabulary(monkeypatch, hazard, description):
 async def test_no_eligible_risk_skips_model(monkeypatch):
     effect = row("Flood losses increased.")
     fire = row("Bushfire risk", "sustainability")
-    turns = [batch(answer(effect, "weather_effect", hazard="flood"))]
+    turns = [batch(answer(effect, "weather_effect", hazards=["flood"]))]
     result, _, fake = await execute(monkeypatch, [effect, fire], turns, "A2")
     assert [r["tool_choice"] for r in fake.requests] == ["classify_candidates"]
     assert result.status == "issue_found"
@@ -342,7 +499,7 @@ async def test_bad_risk_quote(monkeypatch):
     a, b = row("Flood losses"), row("Flood risk", "sustainability")
     bad = risk({**b, "text": "Invented quote."})
     result, _, _ = await execute(
-        monkeypatch, [a, b], [batch(answer(a, "weather_effect", hazard="flood")), bad, bad], "A2"
+        monkeypatch, [a, b], [batch(answer(a, "weather_effect", hazards=["flood"])), bad, bad], "A2"
     )
     assert result.status == "error" and result.needs_review_reason == "invalid_output"
 
@@ -396,7 +553,7 @@ async def test_stored_settings_and_t1(run_env):
                 prompt_sha256=scan.scan_prompt_sha256(),
             )
         )
-    deps.llm = FakeLLM([batch(answer(u, "weather_effect", hazard="flood")) for u in units[:2]])
+    deps.llm = FakeLLM([batch(answer(u, "weather_effect", hazards=["flood"])) for u in units[:2]])
     deps.comparer = compare_run
     assert await run_run(engine, rid, deps=deps) == "final"
     async with engine.connect() as conn:
@@ -427,3 +584,61 @@ async def test_wattlebrook_files(monkeypatch):
         result, event, _ = await execute(monkeypatch, rows, DemoFakeLLM(ModelTable.load()), cid)
         assert result.status in ("no_issue_found", "not_applicable")
         assert event["candidates"] == event["classified"] == count and not event["capped"]
+
+
+async def test_one_effect_naming_two_hazards_is_matched_per_hazard(monkeypatch):
+    # Real QBE text named wildfires, a hurricane, storms and floods in one sentence (18 Dec run).
+    effect = row("Costs were driven by flood and storm events.")
+    flood = row("Flood risk to insured property is rising.", "sustainability")
+    storm = row("Severe weather and storms may disrupt claims handling.", "sustainability")
+    turns = [
+        batch(answer(effect, "weather_effect", hazards=["flood", "storm", "flood"])),
+        risk(flood, "flood"),
+        risk(None, "storm"),
+    ]
+    result, _, fake = await execute(monkeypatch, [effect, flood, storm], turns, "A2")
+    assert [r["tool_choice"] for r in fake.requests] == [
+        "classify_candidates",
+        "match_physical_risk",
+        "match_physical_risk",
+    ]
+    assert result.status == "issue_found"
+    assert result.missing_aspects == ["No matching physical risk for storm"]
+    assert [(e.role, e.quote) for e in result.evidence] == [("side_a", effect["text"])]
+
+
+def test_scan_prompt_covers_same_document_pages_hazard_lists_and_other():
+    text = (Path(scan.__file__).parent.parent / "agent" / "prompts" / "scan_system.md").read_text(
+        encoding="utf-8"
+    )
+    assert "same document" in text and "see page 133" in text
+    assert "List every hazard" in text and "empty hazards list" in text
+    assert "For other, a statement that identifies acute physical risks" in text
+    assert "credit loss provisions or overlays" in text
+
+
+async def test_risk_match_retries_once_then_accepts(monkeypatch):
+    # 18 Dec real run: QBE A2 ended as an error after one unverifiable risk quote.
+    effect = row("Flood losses increased.")
+    disclosure = row("Flood risk to insured property is rising.", "sustainability")
+    bad = risk({**disclosure, "text": "Invented flood wording."})
+    turns = [batch(answer(effect, "weather_effect", hazards=["flood"])), bad, risk(disclosure)]
+    result, event, _ = await execute(monkeypatch, [effect, disclosure], turns, "A2")
+    assert result.status == "no_issue_found"
+    assert event["retries"] == 1
+
+
+async def test_risk_match_fails_after_two_bad_answers(monkeypatch):
+    effect = row("Flood losses increased.")
+    disclosure = row("Flood risk to insured property is rising.", "sustainability")
+    bad = risk({**disclosure, "text": "Invented flood wording."})
+    turns = [batch(answer(effect, "weather_effect", hazards=["flood"])), bad, bad]
+    result, _, _ = await execute(monkeypatch, [effect, disclosure], turns, "A2")
+    assert (result.status, result.needs_review_reason) == ("error", "invalid_output")
+
+
+def test_scan_prompt_labels_a_unit_by_its_worst_item():
+    text = (Path(scan.__file__).parent.parent / "agent" / "prompts" / "scan_system.md").read_text(
+        encoding="utf-8"
+    )
+    assert "label it by the worst one" in text

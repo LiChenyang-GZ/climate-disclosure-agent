@@ -148,11 +148,11 @@ def _scan_turn(messages: list[Message], tool: str) -> FakeTurn:
         answer = {
             "unit_id": unit["unit_id"],
             "label": labels[cid],
-            "quote": unit["text"],
+            "quote": None,
             "reason": "Scripted negative",
         }
         if cid == "A2":
-            answer["hazard"] = None
+            answer["hazards"] = None
         answers.append(answer)
     return FakeTurn(tool_calls=[(tool, {"classifications": answers})])
 

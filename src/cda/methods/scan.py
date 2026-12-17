@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, StrictBool
+from pydantic import BaseModel, ConfigDict, StrictBool, ValidationError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cda.agent.prompts import _read, prompt_sha256
@@ -22,7 +22,14 @@ from cda.db.models import Document, Unit
 from cda.llm.calls import record_call
 from cda.llm.client import parse_tool_call
 from cda.llm.cost import cost_usd, estimate_tokens, max_cost_usd
-from cda.llm.types import LLMAuthError, LLMRetryExhausted, Message, ToolArgsError, ToolSpec
+from cda.llm.types import (
+    LLMAuthError,
+    LLMRetryExhausted,
+    Message,
+    ToolArgsError,
+    ToolCall,
+    ToolSpec,
+)
 from cda.tools.context import ToolContext
 from cda.tools.parts_sql import inventory, part_kind, unit_query
 from cda.tools.rls import tool_scope
@@ -69,10 +76,18 @@ class Candidate:
     pdf_page: int
     text: str
     matched_terms: list[str]
+    next_text: str | None = None
 
-    def evidence(self, quote: str, role: Role) -> EvidenceCheck:
+    def evidence(self, quote: str | None, role: Role) -> EvidenceCheck:
+        if quote is None:
+            raise ValueError("Missing evidence quote")
+        match = match_quote(quote, self.text, self.next_text)
+        if not match.ok and not (
+            match.reason == "too_short" and normalise(quote) == normalise(self.text)
+        ):
+            raise ValueError(f"Invalid quote: {match.reason}")
         return EvidenceCheck(
-            self.unit_id, quote, role, True, "ok", False, self.pdf_page, self.document_id
+            self.unit_id, quote, role, True, "ok", match.spans_next, self.pdf_page, self.document_id
         )
 
 
@@ -120,13 +135,20 @@ _RISK_TERMS = sorted(_HAZARD_TERMS["other"])
 def _partition(rows: list[dict[str, Any]], check: Check) -> tuple[list[Candidate], list[Candidate]]:
     candidates: list[Candidate] = []
     risks: list[Candidate] = []
-    for row in rows:
+    for index, row in enumerate(rows):
         sustainability = row["part_kind"] == "sustainability"
         if check.id == "A3" and not sustainability:
             continue
         risk_side = check.id == "A2" and sustainability
         terms = matched_terms(row["text"], _RISK_TERMS if risk_side else check.terms)
         if terms:
+            # The successor in reading order need not itself match any term.
+            following = rows[index + 1] if index + 1 < len(rows) else None
+            next_text = (
+                following["text"]
+                if following and following["document_id"] == row["document_id"]
+                else None
+            )
             target = risks if risk_side else candidates
             target.append(
                 Candidate(
@@ -137,6 +159,7 @@ def _partition(rows: list[dict[str, Any]], check: Check) -> tuple[list[Candidate
                     row["pdf_page"],
                     row["text"],
                     terms,
+                    next_text,
                 )
             )
     return candidates, risks
@@ -161,7 +184,7 @@ class _Strict(BaseModel):
 
 class _Answer(_Strict):
     unit_id: str
-    quote: str
+    quote: str | None = None
     reason: str
 
 
@@ -177,7 +200,7 @@ class _Disclaimer(_Answer):
 
 class _Effect(_Answer):
     label: Literal["not_weather_effect", "weather_effect"]
-    hazard: Hazard | None = None
+    hazards: list[Hazard] | None = None
 
 
 class _Reference(_Answer):
@@ -193,7 +216,7 @@ class _Reference(_Answer):
 _Classification = _Disclaimer | _Effect | _Reference
 
 
-class _Batch[T: _Answer](_Strict):
+class _Batch[T](_Strict):
     classifications: list[T]
 
 
@@ -204,10 +227,10 @@ class _Risk(_Strict):
     quote: str | None
 
 
-_SCHEMAS: dict[str, type[BaseModel]] = {
-    "A1": _Batch[_Disclaimer],
-    "A2": _Batch[_Effect],
-    "A3": _Batch[_Reference],
+_SCHEMAS: dict[str, tuple[type[BaseModel], type[_Classification]]] = {
+    "A1": (_Batch[_Disclaimer], _Disclaimer),
+    "A2": (_Batch[_Effect], _Effect),
+    "A3": (_Batch[_Reference], _Reference),
 }
 _RISK_TOOL = ToolSpec(
     "match_physical_risk", "Match the requested climate-related physical risk.", _Risk
@@ -218,32 +241,45 @@ class _StopScan(Exception):
     """A terminal finding reason."""
 
 
-def _verify(unit: Candidate, quote: str) -> None:
-    match = match_quote(quote, unit.text)
-    if not match.ok:
-        raise ValueError(f"Invalid quote for unit_id {unit.unit_id}: {match.reason}")
+def _evidence(unit: Candidate, answer: _Classification) -> EvidenceCheck | None:
+    if isinstance(answer, _Effect) and (answer.label == "weather_effect") != bool(answer.hazards):
+        raise ValueError("List the hazards only for each weather_effect")
+    if answer.label in (
+        "not_a_disclaimer",
+        "out_of_scope",
+        "not_weather_effect",
+        "not_cross_reference",
+    ):
+        return None
+    return unit.evidence(answer.quote, "side_a" if isinstance(answer, _Effect) else "supports")
 
 
-def _validate_batch(output: BaseModel, units: tuple[Candidate, ...]) -> list[_Classification]:
-    assert isinstance(output, _Batch)
-    by_id = {a.unit_id: a for a in output.classifications}
-    if len(by_id) != len(output.classifications):
-        raise ValueError("Duplicate unit_id")
-    expected = {str(u.unit_id) for u in units}
-    if expected != by_id.keys():
-        raise ValueError(
-            f"Missing or extra unit_id. Expected exactly {', '.join(sorted(expected))}"
-        )
-    ordered = []
+_Validated = tuple[_Classification, EvidenceCheck | None]
+
+
+def _validate_batch(
+    output: _Batch[object], units: tuple[Candidate, ...], model: type[_Classification]
+) -> tuple[dict[UUID, _Validated], list[str]]:
+    by_id: dict[str, list[object]] = {}
+    for item in output.classifications:
+        if isinstance(item, dict) and isinstance(item.get("unit_id"), str):
+            by_id.setdefault(item["unit_id"], []).append(item)
+    valid: dict[UUID, _Validated] = {}
+    errors = []
     for unit in units:
-        answer = by_id[str(unit.unit_id)]
-        _verify(unit, answer.quote)
-        if isinstance(answer, _Effect) and (answer.label == "weather_effect") != (
-            answer.hazard is not None
-        ):
-            raise ValueError("Supply a hazard only for each weather_effect")
-        ordered.append(answer)
-    return ordered
+        items = by_id.get(str(unit.unit_id), [])
+        if len(items) != 1:
+            errors.append(f"{'Duplicate' if items else 'Missing'} unit_id {unit.unit_id}")
+            continue
+        try:
+            answer = model.model_validate(items[0])
+            valid[unit.unit_id] = answer, _evidence(unit, answer)
+        except ValidationError as exc:
+            error = exc.errors(include_input=False)[0]
+            errors.append(f"{unit.unit_id}: {error['loc']} {error['type']}")
+        except ValueError as exc:
+            errors.append(f"{unit.unit_id}: {exc}")
+    return valid, errors
 
 
 class _Scanner:
@@ -257,6 +293,7 @@ class _Scanner:
         self.batches = 0
         self.retries = 0
         self.classified = 0
+        self.unclassified = 0
 
     def messages(self, units: tuple[Candidate, ...], task: str) -> list[Message]:
         # One JSON object per line keeps quoted text separate from the numbering.
@@ -284,7 +321,7 @@ class _Scanner:
         )
         return [Message("system", _read("scan_system.md").decode()), Message("user", prompt)]
 
-    async def call(self, messages: list[Message], tool: ToolSpec) -> BaseModel:
+    async def call(self, messages: list[Message], tool: ToolSpec) -> ToolCall:
         deps, result = self.deps, self.result
         price = deps.models[deps.model_key]
         estimate = max_cost_usd(
@@ -333,47 +370,65 @@ class _Scanner:
         calls = response.message.tool_calls
         if len(calls) != 1 or calls[0].name != tool.name:
             raise ValueError(f"Expected one {tool.name} call")
-        return parse_tool_call(calls[0], [tool])
+        return calls[0]
 
-    async def classify(self, units: tuple[Candidate, ...]) -> list[_Classification]:
+    async def classify(self, units: tuple[Candidate, ...]) -> list[_Validated]:
         self.batches += 1
-        tool = ToolSpec(
-            "classify_candidates", "Classify every candidate exactly once.", _SCHEMAS[self.check.id]
-        )
-        messages = self.messages(units, "classify_candidates")
+        schema, model = _SCHEMAS[self.check.id]
+        tool = ToolSpec("classify_candidates", "Classify every candidate exactly once.", schema)
+        valid: dict[UUID, _Validated] = {}
+        pending = units
+        errors: list[str] = []
+        unusable = 0
         for attempt in range(2):
-            try:
-                answers = _validate_batch(await self.call(messages, tool), units)
-            except (ToolArgsError, ValueError) as exc:
-                if attempt:
-                    raise _StopScan("invalid_output") from exc
+            messages = self.messages(pending, tool.name)
+            if attempt:
                 self.retries += 1
-                messages.append(
-                    Message("user", f"Validation error: {exc}. Return the entire corrected batch.")
-                )
-            else:
-                self.classified += len(answers)
-                return answers
-        raise AssertionError("unreachable")
+                messages.append(Message("user", "Validation error: " + "; ".join(errors)))
+            try:
+                call = await self.call(messages, tool)
+                # Keep the provider schema strict, but parse each returned item independently.
+                output = _Batch[object].model_validate_json(call.arguments)
+            except (ToolArgsError, ValueError) as exc:
+                unusable += 1
+                if unusable == 2:
+                    self.unclassified += len(pending)
+                    raise _StopScan("invalid_output") from exc
+                errors = [f"Expected one {tool.name} call with a classifications array."]
+                continue
+            answers, errors = _validate_batch(output, pending, model)
+            valid.update(answers)
+            self.classified += len(answers)
+            pending = tuple(u for u in pending if u.unit_id not in valid)
+            if not pending:
+                break
+        self.unclassified += len(pending)
+        return [valid[u.unit_id] for u in units if u.unit_id in valid]
 
     async def match_risk(
         self, hazard: Hazard, units: tuple[Candidate, ...]
     ) -> EvidenceCheck | None:
         messages = self.messages(units, f"match_physical_risk for {hazard}")
-        try:
-            output = await self.call(messages, _RISK_TOOL)
-            assert isinstance(output, _Risk)
-            if output.hazard != hazard:
-                raise ValueError("Different hazard")
-            if not output.matched and output.unit_id is None and output.quote is None:
-                return None
-            unit = next((u for u in units if str(u.unit_id) == output.unit_id), None)
-            if not output.matched or unit is None or output.quote is None:
-                raise ValueError("Invalid risk evidence")
-            _verify(unit, output.quote)
-            return unit.evidence(output.quote, "side_b")
-        except (ToolArgsError, ValueError) as exc:
-            raise _StopScan("invalid_output") from exc
+        for attempt in range(2):
+            try:
+                output = parse_tool_call(await self.call(messages, _RISK_TOOL), [_RISK_TOOL])
+                assert isinstance(output, _Risk)
+                if output.hazard != hazard:
+                    raise ValueError("Different hazard")
+                if not output.matched and output.unit_id is None and output.quote is None:
+                    return None
+                unit = next((u for u in units if str(u.unit_id) == output.unit_id), None)
+                if not output.matched or unit is None or output.quote is None:
+                    raise ValueError("Invalid risk evidence")
+                return unit.evidence(output.quote, "side_b")
+            except (ToolArgsError, ValueError) as exc:
+                # One retry, like classification batches (18 Dec real run: a quote that did not
+                # verify ended QBE A2 as an error).
+                if attempt:
+                    raise _StopScan("invalid_output") from exc
+                self.retries += 1
+                messages = [*messages, Message("user", f"Validation error: {exc}")]
+        raise AssertionError("unreachable")
 
     async def assess_effects(
         self, effects: dict[Hazard, EvidenceCheck], risks: list[Candidate]
@@ -412,17 +467,19 @@ class _Scanner:
         acceptable = []
         result = self.result
         for units in batched(candidates, batch_size):
-            answers = await self.classify(units)
-            for unit, answer in zip(units, answers, strict=True):
+            for answer, evidence in await self.classify(units):
+                if evidence is None:
+                    continue
                 if isinstance(answer, _Effect):
-                    if answer.hazard is not None:
-                        effects.setdefault(answer.hazard, unit.evidence(answer.quote, "side_a"))
+                    # One effect may name several hazards (wildfire, hurricane and floods).
+                    for hazard in dict.fromkeys(answer.hazards or []):
+                        effects.setdefault(hazard, evidence)
                 elif answer.label.startswith("issue_"):
-                    issues.append(unit.evidence(answer.quote, "supports"))
+                    issues.append(evidence)
                     if answer.label not in result.missing_aspects:
                         result.missing_aspects.append(answer.label)
                 elif answer.label in ("acceptable", "cross_reference_ok"):
-                    acceptable.append(unit.evidence(answer.quote, "supports"))
+                    acceptable.append(evidence)
         if self.check.id == "A2":
             await self.assess_effects(effects, risks)
         elif issues:
@@ -462,12 +519,18 @@ async def run_scan(
         result.missing_aspects = []
         result.rationale = str(exc)
     else:
-        result.confidence = "low" if capped else "high"
-        if capped and result.status in ("no_issue_found", "not_applicable"):
+        incomplete = capped or scanner.unclassified > 0
+        result.confidence = "low" if incomplete else "high"
+        if incomplete and result.status in ("no_issue_found", "not_applicable"):
             result.proposed_status = result.status
             result.status = "needs_review"
-            result.needs_review_reason = "candidate_cap"
-    prefix = f"Scanned {len(parts)} parts: {len(candidates)} candidates found, {scanner.classified} classified."
+            result.needs_review_reason = (
+                "unclassified_candidates" if scanner.unclassified else "candidate_cap"
+            )
+    prefix = (
+        f"Scanned {len(parts)} parts: {len(candidates)} candidates found, "
+        f"{scanner.classified} classified, {scanner.unclassified} unclassified."
+    )
     if capped:
         prefix += f" Candidate cap of {scan_cap} reached."
     result.rationale = f"{prefix} {result.rationale}".rstrip()
@@ -479,6 +542,7 @@ async def run_scan(
             "check_id": check.id,
             "candidates": len(candidates),
             "classified": scanner.classified,
+            "unclassified": scanner.unclassified,
             "capped": capped,
             "batches": scanner.batches,
             "retries": scanner.retries,
