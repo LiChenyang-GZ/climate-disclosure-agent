@@ -23,6 +23,7 @@ from cda.db.models import (
     Evidence,
     Fact,
     Finding,
+    FindingElement,
     Inconsistency,
     LLMCall,
     Pack,
@@ -614,14 +615,33 @@ async def finding_rows(
         .correlate(Finding)
         .scalar_subquery()
     )
+    applicable = FindingElement.required & (FindingElement.answer != "not_applicable")
+    met = FindingElement.answer.in_(("present", "relief"))
+    # No group for older findings, so the outer join returns NULL for both counts.
+    counts = (
+        select(
+            FindingElement.finding_id,
+            func.count().filter(applicable & met).label("elements_met"),
+            func.count().filter(applicable).label("elements_required"),
+        )
+        .join(Finding, Finding.id == FindingElement.finding_id)
+        .where(Finding.run_id == rid)
+        .group_by(FindingElement.finding_id)
+        .subquery()
+    )
     reviewed = select(Review.id).where(Review.finding_id == Finding.id).correlate(Finding).exists()
     rows = (
         (
             await conn.execute(
                 visible(
                     select(
-                        Finding, evidence_count.label("evidence_count"), reviewed.label("reviewed")
+                        Finding,
+                        evidence_count.label("evidence_count"),
+                        reviewed.label("reviewed"),
+                        counts.c.elements_met,
+                        counts.c.elements_required,
                     )
+                    .outerjoin(counts, counts.c.finding_id == Finding.id)
                     .join(Run, Run.id == Finding.run_id)
                     .join(Pack, Pack.id == Run.pack_id),
                     actor["id"],
@@ -652,6 +672,8 @@ async def finding_rows(
                     "proposed_status": None,
                     "relief_applied": False,
                     "evidence_count": 0,
+                    "elements_met": None,
+                    "elements_required": None,
                     "review_state": "none",
                     "version": None,
                 }
@@ -713,6 +735,34 @@ async def finding_detail(conn: AsyncConnection, actor: dict[str, Any], fid: UUID
             f"/packs/{card['pack_id']}/documents/{card['document_id']}/file#page={card['pdf_page']}"
         )
         cards.append(card)
+    stored = (
+        (
+            await conn.execute(
+                select(FindingElement)
+                .where(FindingElement.finding_id == fid)
+                .order_by(FindingElement.element_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    elements = []
+    if stored:
+        specs = {e.id: e for e in default_check_set().get(row["check_id"]).elements}
+        for item in stored:
+            spec = specs[item["element_id"]]
+            elements.append(
+                {
+                    "id": spec.id,
+                    "text": spec.text,
+                    "required": item["required"],
+                    "precondition": spec.precondition,
+                    "answer": item["answer"],
+                    "relief_id": item["relief_id"],
+                    "note": item["note"],
+                    "evidence": [card for card in cards if card["element_id"] == spec.id],
+                }
+            )
     facts = (
         (
             await conn.execute(
@@ -804,6 +854,7 @@ async def finding_detail(conn: AsyncConnection, actor: dict[str, Any], fid: UUID
     return {
         **row,
         "evidence": cards,
+        "elements": elements,
         "facts": [dict(f) for f in facts],
         "inconsistencies": related,
         "reviews": [

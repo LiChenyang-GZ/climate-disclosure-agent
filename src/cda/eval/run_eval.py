@@ -25,6 +25,7 @@ from cda.db.models import (
     CheckSet,
     Document,
     Evidence,
+    FindingElement,
     Inconsistency,
     Pack,
     Run,
@@ -69,11 +70,21 @@ async def score_stored_run(
             .all()
         )
         findings = []
+        elements: dict[str, dict[str, Any]] = {}
+        answers = await conn.execute(
+            select(DBFinding.check_id, FindingElement.element_id, FindingElement.answer)
+            .join(FindingElement, FindingElement.finding_id == DBFinding.id)
+            .where(DBFinding.run_id == run_id)
+            .order_by(DBFinding.check_id, FindingElement.element_id)
+        )
+        for check_id, element_id, answer in answers:
+            elements.setdefault(check_id, {})[element_id] = {"answer": answer, "citations": []}
         for f in rows:
             evidence = (
                 (
                     await conn.execute(
                         select(
+                            Evidence.element_id,
                             Evidence.quote,
                             Evidence.verified,
                             Evidence.role,
@@ -88,6 +99,16 @@ async def score_stored_run(
                 .mappings()
                 .all()
             )
+            for e in evidence:
+                if e.element_id in elements.get(f.check_id, {}):
+                    elements[f.check_id][e.element_id]["citations"].append(
+                        {
+                            "document": e.filename,
+                            "pdf_page": e.pdf_page,
+                            "quote": e.quote,
+                            "verified": e.verified,
+                        }
+                    )
             findings.append(
                 Finding(
                     f.check_id,
@@ -173,6 +194,7 @@ async def score_stored_run(
             )
             findings = [f for f in findings if f.check_id in selected]
         result = score_run(key, findings, issues, events, elapsed, parts, run.method)
+        result["elements"] = elements
         if run.method == "S":
             result["scan"] = {
                 event["check_id"]: {

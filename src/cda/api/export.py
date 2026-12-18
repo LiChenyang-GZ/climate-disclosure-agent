@@ -50,7 +50,7 @@ def status_label(status: str) -> str:
 
 
 def status_cell(row: dict[str, Any]) -> str:
-    """D88: show the model's own status when code overrode it to needs review."""
+    """D88: show the model's own status when code overrode it."""
     label = status_label(row["status"])
     if row.get("proposed_status"):
         label += f" (model: {status_label(row['proposed_status'])})"
@@ -99,6 +99,7 @@ async def export_response(
     for row in rows:
         if row["id"]:
             detail = await finding_detail(conn, actor, row["id"])
+            row["elements"] = detail["elements"]
             row["evidence"] = [
                 {"document": e["filename"], "pdf_page": e["pdf_page"], "quote": e["quote"]}
                 for e in detail["evidence"]
@@ -109,7 +110,7 @@ async def export_response(
             )
             row["review_note"] = "\n".join(r["note"] for r in detail["reviews"])
         else:
-            row["evidence"], row["review_note"] = [], ""
+            row["evidence"], row["review_note"], row["elements"] = [], "", []
     documents = await unreadable_pages(conn, actor, run["pack_id"])
     data = jsonable_encoder({"header": header, "documents": documents, "findings": rows})
     if format == "json":
@@ -133,8 +134,8 @@ async def export_response(
                 for d in documents
                 if d["pages_without_text"]
             )
-            + "\n| Check | Title | Status | Relief | Evidence | Review |\n"
-            "|---|---|---|---|---|---|\n"
+            + "\n| Check | Title | Status | Required elements | Relief | Evidence | Review |\n"
+            "|---|---|---|---|---|---|---|\n"
         )
         for row in rows:
             evidence = "; ".join(
@@ -145,11 +146,24 @@ async def export_response(
                 markdown(row["check_id"]),
                 markdown(row["title"]) if row["title"] else "\u2014",
                 status_cell(row),
+                f"{row['elements_met']}/{row['elements_required']}"
+                if row["elements_required"] is not None
+                else "",
                 "Relief applied" if row["relief_applied"] else "\u2014",
                 evidence or "\u2014",
                 review_cells.get(row["check_id"]) or "\u2014",
             ]
             content += "| " + " | ".join(cells) + " |\n"
+        for row in rows:
+            if not row["elements"]:
+                continue
+            content += (
+                f"\n## Elements for {row['check_id']}\n\n| ID | Answer | Text |\n|---|---|---|\n"
+            )
+            for element in row["elements"]:
+                answer = element["answer"]
+                label = "Relief applied" if answer == "relief" else status_label(answer)
+                content += f"| {element['id']} | {label} | {markdown(element['text'])} |\n"
         return Response(
             content,
             media_type="text/markdown",
@@ -170,9 +184,13 @@ async def export_response(
         "relief_applied",
         "evidence",
         "review_note",
+        "elements_met",
+        "elements_required",
+        "elements",
     ]
     writer.writerow(keys)
     for row in rows:
+        row["elements"] = "; ".join(f"{e['id']}={e['answer']}" for e in row["elements"])
         writer.writerow(
             [
                 csv_cell(

@@ -4,6 +4,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from element_answers import answers
 from sqlalchemy import func, insert, select, text, update
 
 from cda.agent.run_graph import run_run
@@ -87,27 +88,13 @@ async def test_run_dispatch(run_env, monkeypatch, method):
     import cda.agent.run_graph as g
     from cda.checks.loader import load_check_set
 
-    engine, rid, deps, llm, _ = run_env
+    engine, rid, deps, _, _ = run_env
     cs = load_check_set()
     monkeypatch.setattr(
         g, "load_check_set", lambda: cs.model_copy(update={"checks": cs.checks[:2]})
     )
     async with engine.begin() as conn:
         await conn.execute(update(Run).where(Run.id == rid).values(method=method))
-    if method == "LC":
-        from cda.llm.fake import FakeLLM, FakeTurn
-
-        answer = {
-            "status": "evidence_found",
-            "rationale": "Found the cited report text.",
-            "missing_aspects": [],
-            "relief_applied": False,
-            "relief_id": None,
-            "evidence": [{"unit_id": "u1", "quote": "climate risk", "role": "supports"}],
-            "facts": [],
-        }
-        llm = FakeLLM([FakeTurn(tool_calls=[("submit_finding", answer)]) for _ in range(2)])
-        deps.llm = llm
     status = await run_run(engine, rid, deps=deps)
     async with engine.connect() as conn:
         run = (await conn.execute(select(Run).where(Run.id == rid))).mappings().one()
@@ -179,8 +166,6 @@ async def test_database_worker(run_env, case, status, reason, calls):
             "status": "no_evidence_found" if case == "no_evidence" else "evidence_found",
             "rationale": "Located",
             "missing_aspects": [],
-            "relief_applied": False,
-            "relief_id": None,
             "evidence": []
             if case in ("no_evidence", "rules")
             else [
@@ -192,6 +177,7 @@ async def test_database_worker(run_env, case, status, reason, calls):
             ],
             "facts": [],
         }
+        args["elements"] = answers(check.id, args["evidence"])
         turn = (
             FakeTurn(content="hello")
             if case == "plain"

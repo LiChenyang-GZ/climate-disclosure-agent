@@ -407,6 +407,7 @@ test.describe("Finding placeholder (until U5)", () => {
     });
     await page.goto("/findings/f-G1");
     await expect(page.getByRole("heading", { name: "G1 · Evidence found" })).toBeVisible();
+    await expect(page.getByRole("table")).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Back to the report" })).toHaveAttribute("href", "/runs/run-1/report");
   });
 });
@@ -430,4 +431,34 @@ test("issue check labels and filters show the matching finding", async ({ page }
     await expect(row(page, id)).toContainText(label);
     await chip.click();
   }
+});
+
+test("report shows required element counts", async ({ page }) => {
+  await openReport(page, {
+    "GET /runs/run-1": () => ({ json: FINISHED }),
+    "GET /runs/run-1/findings": () => ({
+      json: reportRows({ G1: "partial_evidence" }).map((r) =>
+        r.check_id === "G1" ? { ...r, elements_met: 4, elements_required: 6 } : r),
+    }),
+  });
+  await expect(row(page, "G1")).toContainText("4/6");
+});
+
+test("finding shows element answers and linked quotes", async ({ page }) => {
+  const card = { element_id: "M1.3", filename: "Annual.pdf", pdf_page: 8, quote: "We applied first-year relief.", link: "/packs/p/documents/d/file#page=8" };
+  await mockApi(page, {
+    "GET /findings/f-M1": () => ({ json: {
+      id: "f-M1", run_id: "run-1", check_id: "M1", status: "partial_evidence",
+      elements: [
+        { id: "M1.3", text: "Scope 3 emissions", required: true, answer: "relief", relief_id: "scope3_first_year", note: "First year", evidence: [card] },
+        { id: "M1.4", text: "Measurement", required: true, answer: "unclear", evidence: [] },
+      ],
+    } }),
+  });
+  await page.goto("/findings/f-M1");
+  const table = page.getByRole("table", { name: "Elements" });
+  for (const value of ["M1.3", "Scope 3 emissions", "Required", "Relief applied", "scope3_first_year", "First year", card.quote, "Unclear"]) {
+    await expect(table).toContainText(value);
+  }
+  await expect(table.getByRole("link", { name: /Open PDF/ })).toHaveAttribute("href", "/api" + card.link);
 });

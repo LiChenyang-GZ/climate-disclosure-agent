@@ -210,6 +210,13 @@ async def test_creation_and_rest_parity(api, monkeypatch):
                     verified=True,
                 )
             )
+            from cda.db.models import FindingElement
+
+            await conn.execute(
+                insert(FindingElement).values(
+                    finding_id=fid, element_id="G1.1", required=True, answer="present"
+                )
+            )
         for name, arguments, path, wrapper in [
             ("get_run", {"run_id": row["id"]}, f"/runs/{row['id']}", None),
             ("get_findings", {"run_id": row["id"]}, f"/runs/{row['id']}/findings", "findings"),
@@ -227,6 +234,11 @@ async def test_creation_and_rest_parity(api, monkeypatch):
             assert actual.pop("notice", None) == (NOTICE if name == "get_findings" else None)
             expected = (await api[0].get(path, headers={"X-Demo-User": "alex"})).json()
             assert (actual[wrapper] if wrapper else actual) == expected
+            if wrapper:
+                first = actual[wrapper][0]
+                assert first["elements_met"] == first["elements_required"] == 1
+            elif name == "get_findings":
+                assert actual["elements"][0]["id"] == "G1.1"
 
 
 @pytest.mark.parametrize(

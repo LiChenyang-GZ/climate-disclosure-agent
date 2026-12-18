@@ -481,3 +481,73 @@ def test_baseline_by_shape():
     for cell in key.cells:
         cell.status = "no_issue" if cell.check_id in {"A1", "A2", "A3"} else "found"
     assert score_run(key, [])["always_found_baseline"] == 1
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "partial",
+        "inconsistent status",
+        "missing",
+        "duplicate",
+        "unknown",
+        "issue check",
+        "no citation",
+        "absent cited",
+        "na cited",
+        "na without precondition",
+        "wrong relief",
+        "relief uncited",
+    ],
+)
+def test_element_labels(case):
+    raw = yaml.safe_load((PACK / "answer_key.yaml").read_text(encoding="utf-8"))
+    cell = next(c for c in raw["cells"] if c["check_id"] == "G1")
+    evidence = cell["evidence"][:1]
+    elements = [{"id": f"G1.{n}", "status": "present", "evidence": evidence} for n in range(1, 7)]
+    elements[-1].update(status="absent", evidence=[])
+    cell.update(status="partial", elements=elements)
+    match case:
+        case "partial":
+            assert (
+                len(
+                    next(
+                        c for c in AnswerKey.model_validate(raw).cells if c.check_id == "G1"
+                    ).elements
+                )
+                == 6
+            )
+            return
+        case "inconsistent status":
+            cell["status"] = "found"
+        case "missing":
+            elements.pop(0)
+        case "duplicate":
+            elements[1]["id"] = "G1.1"
+        case "unknown":
+            elements[1]["id"] = "G1.7"
+        case "issue check":
+            next(c for c in raw["cells"] if c["check_id"] == "A1")["elements"] = elements
+        case "no citation":
+            elements[0]["evidence"] = []
+        case "absent cited":
+            elements[-1]["evidence"] = evidence
+        case "na without precondition":
+            elements[0].update(status="not_applicable", evidence=[])
+        case "wrong relief":
+            elements[0].update(status="relief", relief="no_targets_set")
+        case "relief uncited" | "na cited":
+            other = next(c for c in raw["cells"] if c["check_id"] == "M3")
+            other.update(
+                status="found",
+                elements=[
+                    {"id": f"M3.{n}", "status": "present", "evidence": evidence}
+                    for n in range(1, 7)
+                ],
+            )
+            if case == "na cited":
+                other["elements"][-1]["status"] = "not_applicable"
+            else:
+                other["elements"][0].update(status="relief", relief="no_targets_set", evidence=[])
+    with pytest.raises(ValueError):
+        AnswerKey.model_validate(raw)

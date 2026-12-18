@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from element_answers import answers
 
 from cda.agent.budget import MemoryBudget
 from cda.agent.worker_graph import WorkerDeps
@@ -36,13 +37,16 @@ def unit(uid: str, filename: str, seq: int, text: str, **values):
     }
 
 
-def submitted(unit_id: str = "u3", quote: str = "quote three", status: str = "evidence_found"):
+def submitted(
+    unit_id: str = "u3", quote: str = "quote three", status: str = "evidence_found", cid="G1"
+):
     return {
         "status": status,
         "rationale": "Located in the report",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
+        "elements": answers(
+            cid, [] if status == "no_evidence_found" else [{"unit_id": unit_id, "quote": quote}]
+        ),
         "evidence": []
         if status == "no_evidence_found"
         else [{"unit_id": unit_id, "quote": quote, "role": "supports"}],
@@ -237,7 +241,7 @@ async def test_unknown_fact_alias_is_dropped_when_evidence_is_valid(monkeypatch)
     monkeypatch.setattr(lc, "build_pack", AsyncMock(return_value=pack))
     monkeypatch.setattr(lc, "verify_evidence", AsyncMock(side_effect=verified))
     monkeypatch.setattr(lc, "record_call", AsyncMock())
-    args = submitted("u1")
+    args = submitted("u1", cid="S4")
     args["facts"] = [
         {
             "name": "climate_financial_effect",
@@ -341,9 +345,7 @@ async def test_preflight_failures_make_no_call(monkeypatch, case, reason):
         (FakeTurn(content="plain"), "invalid_output"),
         (FakeTurn(tool_calls=[("wrong", {})]), "invalid_output"),
         (
-            FakeTurn(
-                tool_calls=[("submit_finding", submitted(status="partial_evidence", unit_id="u1"))]
-            ),
+            FakeTurn(tool_calls=[("submit_finding", submitted(unit_id="u1") | {"elements": []})]),
             "invalid_output",
         ),
         (ToolArgsError("submit_finding", "bad"), "invalid_output"),

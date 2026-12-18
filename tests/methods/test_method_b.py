@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from element_answers import answers
 
 from cda.agent.budget import MemoryBudget
 from cda.agent.worker_graph import WorkerDeps
@@ -36,15 +37,20 @@ def hit(uid=UID, page=1, **kw):
 
 
 def submission(**kw):
-    return {
+    data = {
         "status": "evidence_found",
         "rationale": "Located",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
         "evidence": [{"unit_id": UID, "quote": "climate risk", "role": "supports"}],
         "facts": [],
     } | kw
+    data.setdefault(
+        "elements",
+        []
+        if data["status"] in {"issue_found", "no_issue_found", "not_applicable"}
+        else answers("G1", data["evidence"], partial=data["status"] == "partial_evidence"),
+    )
+    return data
 
 
 def turn(**kw):
@@ -378,3 +384,80 @@ async def test_single_call_shapes(harness, method, status, quote, complete, expe
             expected,
             status,
         )
+
+
+@pytest.mark.parametrize("method", ["B", "LC"])
+@pytest.mark.parametrize(
+    "case,search_complete",
+    [
+        ("absent", True),
+        ("absent", False),
+        ("all unclear", False),
+        ("unclear", False),
+        ("unclear", True),
+        ("reliefs", True),
+        ("bad quote", True),
+        ("unknown alias", True),
+    ],
+)
+async def test_element_single_call(harness, method, case, search_complete):
+    from uuid import UUID
+
+    import cda.methods.method_b as m
+    from cda.methods.single_call import run_single_call
+
+    cid = "M1" if case == "reliefs" else "G1"
+    items = answers(cid, [{"unit_id": "u1" if method == "LC" else UID, "quote": "climate risk"}])
+    status = "evidence_found"
+    if case == "reliefs":
+        items[2].update(answer="relief", relief_id="scope3_first_year")
+        items[3].update(answer="relief", relief_id="nger_measurement")
+    elif case == "bad quote":
+        items[1]["evidence"][0]["quote"] = "made up"
+    elif case == "unknown alias":
+        items[1]["evidence"][0]["unit_id"] = "u999" if method == "LC" else str(uuid4())
+    elif case == "all unclear":
+        status = "no_evidence_found"
+        for item in items:
+            item.update(answer="unclear", evidence=[])
+    else:
+        items[2].update(answer=case, evidence=[])
+        if not search_complete:
+            status = "partial_evidence"
+    d, _, _, cs = harness([turn(status=status, evidence=[], elements=items)])
+    d.method = method
+    r = await run_single_call(
+        d,
+        cs.get(cid),
+        [],
+        context_ids={UID},
+        search_complete=search_complete,
+        aliases={"u1": UUID(UID)} if method == "LC" else None,
+        verifier=m.verify_evidence,
+        recorder=m.record_call,
+    )
+    if not search_complete:
+        assert (r.status, r.needs_review_reason, r.proposed_status) == (
+            "needs_review",
+            "insufficient_search",
+            status,
+        )
+        if case == "all unclear":
+            assert [e.answer for e in r.elements] == ["unclear"] * 6
+        else:
+            assert r.elements[2].answer == "unclear"
+    elif case in {"absent", "unclear"}:
+        assert (r.status, r.confidence, r.proposed_status) == (
+            "partial_evidence",
+            "low" if case == "unclear" else "high",
+            status,
+        )
+        assert r.elements[2].answer == case
+        assert r.missing_aspects == ["G1.3 " + cs.get(cid).elements[2].text]
+    elif case == "reliefs":
+        assert r.status == "evidence_found" and r.relief_applied
+        assert [e.relief_id for e in r.elements[2:4]] == ["scope3_first_year", "nger_measurement"]
+    else:
+        assert (r.status, r.needs_review_reason) == ("needs_review", "quote_verification_failed")
+        if method == "LC" and case == "unknown alias":
+            assert r.elements[1].evidence[0].reason == "unit_not_found"

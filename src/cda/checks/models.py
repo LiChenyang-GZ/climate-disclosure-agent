@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -55,12 +56,32 @@ class FactSpec(FrozenModel):
     description: str
 
 
+class Element(FrozenModel):
+    id: str = Field(pattern=r"^[GSRMA][0-9]\.[1-9]$")
+    text: str
+    required: bool
+    precondition: str | None = None
+    reliefs: list[str] = Field(default_factory=list)
+
+
+def element_status(answers: Iterable[tuple[bool, str]]) -> str:
+    """Apply the same decision table to submissions and reference labels."""
+    applicable = [answer for required, answer in answers if required and answer != "not_applicable"]
+    if not applicable:
+        return "not_applicable"
+    met = sum(answer in {"present", "relief"} for answer in applicable)
+    if met == len(applicable):
+        return "evidence_found"
+    return "partial_evidence" if met else "no_evidence_found"
+
+
 class Check(FrozenModel):
     id: str = Field(pattern=r"^[GSRMA][0-9]$")
     title: str
     shape: Literal["present", "absent", "every"]
     terms: list[str] = Field(default_factory=list)
     precondition: str | None = None
+    elements: list[Element] = Field(default_factory=list)
     pillar: Pillar
     source: Source
     requirement: str
@@ -84,11 +105,29 @@ class Check(FrozenModel):
             raise ValueError("Present checks cannot have terms")
         if self.shape != "present" and len(self.terms) < 5:
             raise ValueError("Absent and every checks require at least five terms")
+        if self.shape == "present":
+            if not 3 <= len(self.elements) <= 6:
+                raise ValueError("Present checks require 3-6 elements")
+            if not any(e.required for e in self.elements):
+                raise ValueError("At least one element must be required")
+            for n, element in enumerate(self.elements, 1):
+                if element.id != f"{self.id}.{n}":
+                    raise ValueError(f"Expected element {self.id}.{n}")
+        elif self.elements:
+            raise ValueError("Only present checks can have elements")
+        allowed = {r.id for r in self.allowed_reliefs}
+        used = {r for e in self.elements for r in e.reliefs}
+        if used != allowed:
+            raise ValueError(
+                f"Element reliefs {sorted(used)} must match allowed_reliefs {sorted(allowed)}"
+            )
         return self
 
     def allows_status(self, status: str) -> bool:
         """Model submissions and review changes use the same shape rules."""
         if self.shape == "present":
+            if status == "not_applicable":
+                return any(e.required and e.precondition is not None for e in self.elements)
             return status in {
                 "evidence_found",
                 "partial_evidence",

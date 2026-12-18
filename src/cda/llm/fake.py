@@ -7,6 +7,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from cda.checks.loader import default_check_set
 from cda.llm.cost import ModelTable
 from cda.llm.fingerprint import make_fingerprint
 from cda.llm.types import LLMResponse, Message, ToolCall, ToolSpec, Usage
@@ -179,32 +180,44 @@ def _first_hit(messages: list[Message]) -> dict[str, Any] | None:
 
 
 def _finding(messages: list[Message]) -> dict[str, Any]:
-    issue_check = any(
-        m.role == "user"
-        and re.match(r"Check \w+: [^\n]+\nShape: (absent|every)\n", m.content or "")
-        for m in messages
+    check = next(
+        (
+            default_check_set().get(match[1])
+            for m in messages
+            if m.role == "user"
+            and (match := re.match(r"Check (\w+): [^\n]+\nShape: ", m.content or ""))
+        ),
+        None,
     )
     hit = _first_hit(messages)
-    if hit is None:
-        return {
-            "status": "no_issue_found" if issue_check else "no_evidence_found",
-            "rationale": "Fake model: no search hits.",
-            "missing_aspects": [],
-            "relief_applied": False,
-            "relief_id": None,
-            "evidence": [],
-            "facts": [],
-        }
-    # Drop words the snippet's "…" markers may have cut in half.
-    snippet = hit["snippet"]
-    words = snippet.strip("…").split()
-    words = words[1 if snippet.startswith("…") else 0 : -1 if snippet.endswith("…") else None]
+    evidence = []
+    if hit is not None:
+        # Drop words the snippet's "…" markers may have cut in half.
+        snippet = hit["snippet"]
+        words = snippet.strip("…").split()
+        words = words[1 if snippet.startswith("…") else 0 : -1 if snippet.endswith("…") else None]
+        if words:
+            evidence.append({"unit_id": hit["unit_id"], "quote": " ".join(words[:8])})
     return {
-        "status": "no_issue_found" if issue_check else "evidence_found",
-        "rationale": "Fake model: cites the first search hit.",
+        "status": "no_issue_found"
+        if check and check.shape != "present"
+        else "evidence_found"
+        if evidence
+        else "no_evidence_found",
+        "rationale": "Fake model: cites the first search hit."
+        if evidence
+        else "Fake model: no search hits.",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
-        "evidence": [{"unit_id": hit["unit_id"], "quote": " ".join(words[:8]), "role": "supports"}],
+        "elements": [
+            {
+                "id": e.id,
+                "answer": "present" if evidence else "absent",
+                "evidence": evidence,
+                "relief_id": None,
+                "note": None,
+            }
+            for e in (check.elements if check else [])
+        ],
+        "evidence": [dict(item, role="supports") for item in evidence],
         "facts": [],
     }

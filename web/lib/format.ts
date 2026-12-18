@@ -1,11 +1,20 @@
 import type {
   DocumentKind,
+  ElementAnswer,
   FindingStatus,
   IndexStatus,
   PackRow,
   PackStatus,
   RunStatus,
 } from "./api";
+
+export const ELEMENT_ANSWER: Record<ElementAnswer, string> = {
+  present: "Present",
+  absent: "Absent",
+  unclear: "Unclear",
+  relief: "Relief applied",
+  not_applicable: "Not applicable",
+};
 
 const SUMMARY: [FindingStatus, string][] = [
   ["evidence_found", "found"],

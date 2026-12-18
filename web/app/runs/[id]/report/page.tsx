@@ -255,6 +255,11 @@ function Report({ run, findings }: { run: RunDetail; findings: FindingRow[] }) {
                 <span className={row.status === "error" ? "font-medium text-red-800" : undefined}>
                   {findingLabel(row.status)}
                 </span>
+                {row.elements_required != null && (
+                  <span className="ml-2 whitespace-nowrap text-xs text-slate-600" title="Required elements met">
+                    {row.elements_met}/{row.elements_required}
+                  </span>
+                )}
                 {row.proposed_status && (
                   <span className="block text-xs text-slate-500">model: {findingLabel(row.proposed_status)}</span>
                 )}

@@ -9,7 +9,7 @@ from uuid import UUID
 
 from cda.agent.finding import SubmitFinding
 from cda.agent.state import WorkerResult, WorkerState
-from cda.agent.worker_graph import WorkerDeps, _finish
+from cda.agent.worker_graph import WorkerDeps, _decide, _finish
 from cda.checks.models import Check
 from cda.llm.calls import record_call
 from cda.llm.client import parse_tool_call
@@ -23,7 +23,7 @@ from cda.llm.types import (
     ToolSpec,
 )
 from cda.tools.context import ToolContext
-from cda.verify.evidence import EvidenceItem, verify_evidence
+from cda.verify.evidence import verify_evidence
 
 
 async def run_single_call(
@@ -49,8 +49,8 @@ async def run_single_call(
         )
     )
 
-    def finish(status: str, reason: str | None = None, *, high: bool | None = None) -> WorkerResult:
-        _finish(state, check, status, reason, None if high is None else "high" if high else "low")
+    def finish(status: str, reason: str) -> WorkerResult:
+        _finish(state, check, status, reason)
         assert state.result is not None
         return state.result
 
@@ -119,7 +119,7 @@ async def run_single_call(
         deps.conn,
         user_id=deps.user_id,
         pack_id=deps.pack_id,
-        items=[EvidenceItem(UUID(e.unit_id), e.quote, e.role) for e in parsed.evidence],
+        items=parsed.evidence_items(),
         timeout_s=deps.tool_timeout_s,
     )
     # Keep the verifier's unit_not_found: store_finding skips those items. Relabelling a
@@ -134,10 +134,9 @@ async def run_single_call(
     ]
     if any(not e.ok for e in state.evidence):
         return finish("needs_review", "quote_verification_failed")
-    if not parsed.evidence and not search_complete:
-        return finish("needs_review", "insufficient_search")
-    high = any(e.ok for e in state.evidence) and search_complete
-    return finish(parsed.status, high=high)
+    _decide(state, check, search_complete=search_complete, parts_covered=search_complete)
+    assert state.result is not None
+    return state.result
 
 
 def _translate_aliases(call: ToolCall, aliases: dict[str, UUID]) -> tuple[ToolCall, set[int]]:
@@ -149,18 +148,27 @@ def _translate_aliases(call: ToolCall, aliases: dict[str, UUID]) -> tuple[ToolCa
     if not isinstance(args, dict):
         return call, set()
     bad: set[int] = set()
-    evidence = args.get("evidence")
-    if isinstance(evidence, list):
-        for index, entry in enumerate(evidence):
-            if not isinstance(entry, dict) or "unit_id" not in entry:
-                continue
-            alias = entry["unit_id"]
-            mapped = aliases.get(alias) if isinstance(alias, str) else None
-            if mapped is None:
-                entry["unit_id"] = str(UUID(int=0))
-                bad.add(index)
-            else:
-                entry["unit_id"] = str(mapped)
+    # Match SubmitFinding.evidence_items order, without changing the submitted lists.
+    groups = [args]
+    elements = args.get("elements")
+    if isinstance(elements, list):
+        groups.extend(e for e in elements if isinstance(e, dict))
+    evidence = [
+        entry
+        for group in groups
+        if isinstance(group.get("evidence"), list)
+        for entry in group["evidence"]
+    ]
+    for index, entry in enumerate(evidence):
+        if not isinstance(entry, dict) or "unit_id" not in entry:
+            continue
+        alias = entry["unit_id"]
+        mapped = aliases.get(alias) if isinstance(alias, str) else None
+        if mapped is None:
+            entry["unit_id"] = str(UUID(int=0))
+            bad.add(index)
+        else:
+            entry["unit_id"] = str(mapped)
     facts = args.get("facts")
     if isinstance(facts, list):
         translated_facts = []

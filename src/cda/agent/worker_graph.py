@@ -17,8 +17,8 @@ from cda.agent.history import shorten_history, unit_ids_of, units_already_read
 from cda.agent.hooks import EventSink, noop_sink
 from cda.agent.nosevidence import accept
 from cda.agent.prompts import render
-from cda.agent.state import WorkerResult, WorkerState
-from cda.checks.models import Check, CheckSet, normalise_query
+from cda.agent.state import ElementResult, WorkerResult, WorkerState
+from cda.checks.models import Check, CheckSet, element_status, normalise_query
 from cda.indexing.embed import Embedder
 from cda.llm.calls import record_call
 from cda.llm.client import LLMClient, parse_tool_call
@@ -33,7 +33,7 @@ from cda.llm.types import (
 )
 from cda.tools.context import ToolContext
 from cda.tools.registry import run_tool, tools_for
-from cda.verify.evidence import EvidenceItem, verify_evidence
+from cda.verify.evidence import verify_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -72,24 +72,74 @@ def _finish(
     reason: str | None = None,
     confidence: Literal["high", "low"] | None = None,
 ) -> None:
-    f = s.submission
+    f = s.submission if status not in {"error", "not_checked"} else None
+    elements = []
+    missing = f.missing_aspects if f else []
+    if f and check.elements:
+        # Split the ordered verification results before restoring catalogue order.
+        offset = len(f.evidence)
+        by_id = {}
+        for answer in f.elements:
+            end = offset + len(answer.evidence)
+            by_id[answer.id] = (answer, s.evidence[offset:end])
+            offset = end
+        missing = []
+        for element in check.elements:
+            answer, quotes = by_id[element.id]
+            elements.append(
+                ElementResult(
+                    element.id,
+                    element.required,
+                    answer.answer,
+                    answer.relief_id,
+                    answer.note,
+                    quotes,
+                )
+            )
+            if element.required and answer.answer in {"absent", "unclear"}:
+                missing.append(f"{element.id} {element.text}")
     s.result = WorkerResult(
-        check.id,
-        status,
-        confidence,
-        f.rationale if f else (s.error_detail or "") if status == "error" else "",
-        f.missing_aspects if f else [],
-        f.relief_applied if f else False,
-        reason,
-        s.evidence,
-        f.facts if f else [],
-        s.step,
-        s.tokens_in,
-        s.tokens_out,
-        s.cost,
-        f.status if f and status == "needs_review" else None,
+        check_id=check.id,
+        status=status,
+        confidence=confidence,
+        rationale=f.rationale if f else (s.error_detail or "") if status == "error" else "",
+        missing_aspects=missing,
+        relief_applied=any(e.required and e.answer == "relief" for e in elements),
+        needs_review_reason=reason,
+        evidence=s.evidence[: len(f.evidence)] if f else [],
+        facts=f.facts if f else [],
+        steps=s.step,
+        tokens_in=s.tokens_in,
+        tokens_out=s.tokens_out,
+        cost_usd=s.cost,
+        proposed_status=f.status if f and status != f.status else None,
+        elements=elements,
     )
     s.route = END
+
+
+def _decide(s: WorkerState, check: Check, *, search_complete: bool, parts_covered: bool) -> None:
+    """Decide only after every quote has been verified."""
+    f = s.submission
+    assert f is not None
+    status: str = f.status
+    high = parts_covered and any(e.ok for e in s.evidence)
+    if check.shape == "present":
+        required = {e.id for e in check.elements if e.required}
+        unmet = [a for a in f.elements if a.id in required and a.answer in {"absent", "unclear"}]
+        if unmet and not search_complete:
+            for answer in unmet:
+                answer.answer = "unclear"
+            _finish(s, check, "needs_review", "insufficient_search")
+            return
+        if status != "inconsistent":
+            status = element_status((a.id in required, a.answer) for a in f.elements)
+        if any(a.answer == "unclear" for a in unmet):
+            high = False
+    elif not f.evidence and not search_complete:
+        _finish(s, check, "needs_review", "insufficient_search")
+        return
+    _finish(s, check, status, confidence="high" if high else "low")
 
 
 def _retry(
@@ -322,7 +372,7 @@ def build_graph(
             deps.conn,
             user_id=deps.user_id,
             pack_id=deps.pack_id,
-            items=[EvidenceItem(UUID(e.unit_id), e.quote, e.role) for e in s.submission.evidence],
+            items=s.submission.evidence_items(),
             timeout_s=deps.tool_timeout_s,
         )
         failures = [e for e in s.evidence if not e.ok]
@@ -352,15 +402,15 @@ def build_graph(
         assert s.submission is not None
         if s.forced:
             _finish(s, check, "needs_review", "cap_hit")
-        elif not s.submission.evidence and not accept(
-            s.context.coverage, check_set.min_searches_for(check.id), set(s.parts)
-        ):
-            _finish(s, check, "needs_review", "insufficient_search")
         else:
-            high = any(e.ok for e in s.evidence) and not s.context.coverage.missing_parts(
-                set(s.parts)
+            _decide(
+                s,
+                check,
+                search_complete=accept(
+                    s.context.coverage, check_set.min_searches_for(check.id), set(s.parts)
+                ),
+                parts_covered=not s.context.coverage.missing_parts(set(s.parts)),
             )
-            _finish(s, check, s.submission.status, confidence="high" if high else "low")
         return state
 
     graph = StateGraph(GraphState)

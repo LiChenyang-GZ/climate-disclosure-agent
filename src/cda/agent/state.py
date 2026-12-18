@@ -5,10 +5,21 @@ from decimal import Decimal
 from typing import Literal
 
 from cda.agent.finding import FactArgs, SubmitFinding
+from cda.db.enums import ElementAnswerValue
 from cda.llm.types import Message, ToolCall
 from cda.tools.context import ToolContext
 from cda.tools.envelope import ToolResult
 from cda.verify.evidence import EvidenceCheck
+
+
+@dataclass
+class ElementResult:
+    id: str
+    required: bool
+    answer: ElementAnswerValue
+    relief_id: str | None
+    note: str | None
+    evidence: list[EvidenceCheck]
 
 
 @dataclass
@@ -26,8 +37,9 @@ class WorkerResult:
     tokens_in: int
     tokens_out: int
     cost_usd: Decimal
-    # D88: the model's own status when code overrides it to needs_review.
+    # D88: the model's own status when code overrides it.
     proposed_status: str | None = None
+    elements: list[ElementResult] = field(default_factory=list)
 
 
 @dataclass
