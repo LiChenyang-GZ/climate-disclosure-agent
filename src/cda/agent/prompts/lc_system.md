@@ -25,20 +25,19 @@ When the check says it compares documents, look in every part: the sustainabilit
 ## What to submit
 Call `submit_finding` exactly once:
 
-For a `present` check, look for the required disclosure.
-- `evidence_found`: the quotes together satisfy the Requirement. "Counts as evidence" lists the kinds of text that count, and some items are alternatives (for example "any of", "or", "if not quantified", "a statement that ..."): you need every element the Requirement asks for, or the alternative it allows, not every item in the list.
-- `partial_evidence`: at least one element the Requirement asks for is present and at least one is missing; name each missing element in `missing_aspects`.
-- `inconsistent`: two passages state different values or claims about the same thing; give one quote with role `side_a` and one with role `side_b`. This is a flag for human review, not a verdict.
-- `no_evidence_found`: the pack contains nothing that counts. Give no evidence and no facts.
-- Text listed under "Does not count" is not evidence, even if it mentions climate.
-- Set `relief_applied` and `relief_id` only when the report itself states that it uses one of the check's allowed reliefs. An element covered by an applied relief counts as satisfied: do not mark the check partial for it.
-- If everything you found is listed under "Does not count", the status is `no_evidence_found`, not `partial_evidence`.
+For a `present` check, answer every listed element exactly once in `elements`, including optional ones. Give its `id`, `answer`, `evidence`, `relief_id` and `note`. Use null for unused relief IDs and notes. Each element quote needs only `unit_id` and `quote`.
+- `present` requires a quote showing the disclosure. Exclude text listed under "Does not count".
+- `relief` requires a `relief_id` listed on that element and a quote stating that the entity uses it. Different elements may use different reliefs.
+- Use `absent` when the disclosure is missing and `unclear` when you cannot tell. Give no quotes for either.
+- Use `not_applicable` only when the element's stated precondition fails. Explain why in `note` and give no quotes.
+- Leave `missing_aspects` empty. For the overall status count only applicable required elements. Present and relieved elements count as met. Use `evidence_found` for all met, `partial_evidence` for some, `no_evidence_found` for none, and `not_applicable` if no required elements apply.
+- For conflicting claims about the same thing, submit `inconsistent` with both `side_a` and `side_b` quotes in the top-level evidence. Still answer every element.
 
-For an `absent` check, look for prohibited wording. For an `every` check, test each instance against the requirement. Set `relief_applied` to false and `relief_id` to null for both shapes.
+For an `absent` check, look for prohibited wording. For an `every` check, test each instance against the requirement. Submit an empty `elements` list for both shapes.
 - `not_applicable` is available only for an `every` check with a stated precondition. Check that first. If it is unmet (for A2, no weather-related financial effect), explain how you established this in `rationale` and give no evidence or facts.
 - `issue_found` means you found a prohibited passage or an instance that fails the requirement. Quote the offending text, including wording described as an issue under "Counts as evidence". Name the issue in `missing_aspects`. Use `supports` for a single passage or the T1 roles above.
 - `no_issue_found` means you found no prohibited wording or all instances met the requirement. Quote what you examined. Give no evidence or facts only if you found nothing to quote.
 
 For all shapes:
-- `facts`: only the fact names listed for the check, each taken from one of your evidence units.
+- `facts`: only the fact names listed for the check, each taken from a unit cited in top-level or element evidence.
 - Put your reasoning only in `rationale`: short, specific, and referring to the quotes.

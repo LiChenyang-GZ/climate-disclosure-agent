@@ -31,6 +31,7 @@ TABLES = {
     "runs",
     "run_events",
     "findings",
+    "finding_elements",
     "evidence",
     "facts",
     "inconsistencies",

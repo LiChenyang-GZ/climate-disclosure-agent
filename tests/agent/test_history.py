@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from element_answers import answers
 from pydantic import ValidationError
 
 from cda.agent.budget import MemoryBudget
@@ -277,8 +278,7 @@ def worker(monkeypatch, keep, searches=10, token_cap=150_000):
         "status": "evidence_found",
         "rationale": "Located",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
+        "elements": answers("G1", [{"unit_id": uid, "quote": "climate risk"}]),
         "evidence": [{"unit_id": uid, "quote": "climate risk", "role": "supports"}],
         "facts": [],
     }

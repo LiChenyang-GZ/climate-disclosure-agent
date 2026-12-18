@@ -579,6 +579,8 @@ async def test_failed_run_errors_all_responses(api, stored, code, message):
         ("A1", "evidence_found", 422),
         ("A1", "issue_found", 200),
         ("G1", "issue_found", 422),
+        ("G1", "not_applicable", 422),
+        ("M3", "not_applicable", 200),
         ("A2", "not_applicable", 200),
         ("A3", "not_applicable", 422),
         ("A1", "needs_review", 422),

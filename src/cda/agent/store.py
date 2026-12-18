@@ -6,7 +6,7 @@ from sqlalchemy import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cda.agent.state import WorkerResult
-from cda.db.models import Evidence, Fact, Finding
+from cda.db.models import Evidence, Fact, Finding, FindingElement
 
 
 async def store_finding(conn: AsyncConnection, run_id: UUID, result: WorkerResult) -> UUID:
@@ -32,14 +32,39 @@ async def store_finding(conn: AsyncConnection, run_id: UUID, result: WorkerResul
                 .returning(Finding.id)
             )
         ).scalar_one()
-        visible_ids = {e.unit_id for e in result.evidence if e.reason != "unit_not_found"}
-        for e in result.evidence:
-            if e.unit_id in visible_ids:
-                await conn.execute(
-                    insert(Evidence).values(
-                        finding_id=fid, unit_id=e.unit_id, quote=e.quote, role=e.role, verified=e.ok
-                    )
-                )
+        if result.elements:
+            await conn.execute(
+                insert(FindingElement),
+                [
+                    {
+                        "finding_id": fid,
+                        "element_id": e.id,
+                        "required": e.required,
+                        "answer": e.answer,
+                        "relief_id": e.relief_id,
+                        "note": e.note,
+                    }
+                    for e in result.elements
+                ],
+            )
+        quotes = [(None, e) for e in result.evidence] + [
+            (element.id, e) for element in result.elements for e in element.evidence
+        ]
+        rows = [
+            {
+                "finding_id": fid,
+                "unit_id": e.unit_id,
+                "quote": e.quote,
+                "role": e.role,
+                "verified": e.ok,
+                "element_id": element_id,
+            }
+            for element_id, e in quotes
+            if e.reason != "unit_not_found"
+        ]
+        if rows:
+            await conn.execute(insert(Evidence), rows)
+        visible_ids = {row["unit_id"] for row in rows}
         for f in result.facts:
             if UUID(f.unit_id) in visible_ids:
                 await conn.execute(

@@ -31,6 +31,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column
 from cda.db.enums import (
     CONFIDENCES,
     DOCUMENT_KINDS,
+    ELEMENT_ANSWERS,
     EVIDENCE_ROLES,
     FINDING_STATUSES,
     INCONSISTENCY_TYPES,
@@ -43,6 +44,7 @@ from cda.db.enums import (
     USER_ROLES,
     Confidence,
     DocumentKind,
+    ElementAnswerValue,
     EvidenceRole,
     FindingStatus,
     InconsistencyType,
@@ -418,6 +420,32 @@ class Finding(Base):
         return {"version_id_col": cls.version}
 
 
+class FindingElement(Base):
+    __tablename__ = "finding_elements"
+
+    id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), primary_key=True, server_default=sql_text("gen_random_uuid()")
+    )
+    finding_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("findings.id", ondelete="CASCADE")
+    )
+    element_id: Mapped[str] = mapped_column(Text())
+    required: Mapped[bool] = mapped_column(Boolean())
+    answer: Mapped[ElementAnswerValue] = mapped_column(Text())
+    relief_id: Mapped[str | None] = mapped_column(Text())
+    note: Mapped[str | None] = mapped_column(Text())
+
+    __table_args__ = (
+        CheckConstraint(
+            _allowed_values("answer", ELEMENT_ANSWERS), name="ck_finding_elements_answer"
+        ),
+        UniqueConstraint(
+            "finding_id", "element_id", name="uq_finding_elements_finding_id_element_id"
+        ),
+        Index("ix_finding_elements_finding_id", "finding_id"),
+    )
+
+
 class Evidence(Base):
     __tablename__ = "evidence"
 
@@ -434,6 +462,7 @@ class Evidence(Base):
         PGUUID(as_uuid=True), ForeignKey("units.id", ondelete="RESTRICT"), nullable=False
     )
     quote: Mapped[str] = mapped_column(Text(), nullable=False)
+    element_id: Mapped[str | None] = mapped_column(Text())
     role: Mapped[EvidenceRole] = mapped_column(Text(), nullable=False)
     verified: Mapped[bool] = mapped_column(
         Boolean(), nullable=False, server_default=sql_text("false")

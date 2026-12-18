@@ -261,3 +261,45 @@ async def test_check_shapes_clean_downgrade(db, rows):
         with pytest.raises(IntegrityError):
             async with db.begin_nested():
                 await db.execute(text(sql), rows)
+
+
+@pytest.mark.db
+@pytest.mark.parametrize("case", ["invalid", "duplicate", "roundtrip"])
+async def test_element_migration(db, rows, case):
+    from sqlalchemy.exc import IntegrityError
+
+    def roundtrip(connection):
+        from importlib import import_module
+
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+
+        migration = import_module("cda.db.migrations.versions.0015_finding_elements")
+        assert migration.down_revision == "0014_method_s"
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            migration.upgrade()
+
+    if case == "roundtrip":
+        await db.run_sync(roundtrip)
+    statement = text(
+        "INSERT INTO finding_elements(finding_id,element_id,required,answer) VALUES (:finding,:eid,true,:answer)"
+    )
+    await db.execute(statement, dict(rows, eid="G1.1", answer="present"))
+    await db.execute(
+        text(
+            "INSERT INTO evidence(finding_id,unit_id,quote,role,element_id) VALUES (:finding,:unit,'Scope 1 emissions','supports','G1.1')"
+        ),
+        rows,
+    )
+    if case != "roundtrip":
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                await db.execute(
+                    statement,
+                    dict(
+                        rows,
+                        eid="G1.2" if case == "invalid" else "G1.1",
+                        answer="bad" if case == "invalid" else "absent",
+                    ),
+                )

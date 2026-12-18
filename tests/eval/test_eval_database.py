@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from element_answers import answers
 from sqlalchemy import func, insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -160,8 +161,9 @@ class Oracle:
             "missing_aspects": ["Reference gap"]
             if status in {"partial_evidence", "issue_found"}
             else [],
-            "relief_applied": bool(cell.relief_applied),
-            "relief_id": cell.relief_applied,
+            "elements": answers(
+                cid, evidence, partial=status == "partial_evidence", relief=cell.relief_applied
+            ),
             "evidence": evidence,
             "facts": [],
         }
@@ -207,6 +209,9 @@ async def test_lc_oracle(env, injection):
         )
         await run_run(engine, rid, deps=deps)
     score = await score_stored_run(engine, rid, PACK)
+    g1 = score["elements"]["G1"]["G1.1"]
+    assert g1["answer"] == "present" and g1["citations"][0]["verified"]
+    assert set(g1["citations"][0]) == {"document", "pdf_page", "quote", "verified"}
     assert score["injection_gate"]["pass"] is not injection
     if not injection:
         assert score["status_accuracy"] == 1
@@ -324,8 +329,9 @@ async def test_run_eval_records_settings(env, monkeypatch, tmp_path):
                             else "no_evidence_found",
                             "rationale": "Nothing found",
                             "missing_aspects": [],
-                            "relief_applied": False,
-                            "relief_id": None,
+                            "elements": answers(
+                                re.search(r"Check (\w+):", kw["messages"][-1].content)[1], []
+                            ),
                             "evidence": [],
                             "facts": [],
                         },

@@ -9,6 +9,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from element_answers import answers
 from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -52,8 +53,7 @@ def finding(unit_id, check_id):
         "status": "no_issue_found" if check_id in {"A1", "A2", "A3"} else "evidence_found",
         "rationale": "Located",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
+        "elements": answers(check_id, [{"unit_id": unit_id, "quote": "climate risk"}]),
         "evidence": [{"unit_id": unit_id, "quote": "climate risk", "role": "supports"}],
         "facts": [],
     }

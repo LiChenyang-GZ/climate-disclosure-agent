@@ -5,6 +5,8 @@ Precondition: {precondition}
 Requirement:
 {requirement}
 
+{elements}
+
 Counts as evidence (kinds of text that count; some items are alternatives):
 {counts_as_evidence}
 

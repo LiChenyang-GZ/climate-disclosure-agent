@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from element_answers import answers
 
 from cda.agent.budget import MemoryBudget
 from cda.agent.worker_graph import WorkerDeps, build_graph, run_worker
@@ -17,15 +18,20 @@ UID = str(uuid4())
 
 
 def submission(**kw):
-    return {
+    data = {
         "status": "evidence_found",
         "rationale": "Located",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
         "evidence": [{"unit_id": UID, "quote": "climate risk", "role": "supports"}],
         "facts": [],
     } | kw
+    data.setdefault(
+        "elements",
+        []
+        if data["status"] in {"issue_found", "no_issue_found", "not_applicable"}
+        else answers("G1", data["evidence"], partial=data["status"] == "partial_evidence"),
+    )
+    return data
 
 
 def turn(name="submit_finding", args=None, **kw):
@@ -186,7 +192,7 @@ async def test_no_evidence(harness, count, parts, status):
         {"status": "no_evidence_found"},
         {"evidence": []},
         {"status": "inconsistent"},
-        {"status": "partial_evidence"},
+        {"elements": []},
         {"relief_applied": True},
         {"relief_id": "invalid", "relief_applied": True},
         {"evidence": [{"unit_id": "bad", "quote": "x", "role": "supports"}]},
@@ -387,17 +393,102 @@ async def test_memory_budget():
     ],
 )
 async def test_other_statuses(harness, status, extra):
-    r, _ = await run(harness, [turn(args=submission(status=status, **extra))])
+    r, _ = await run(
+        harness,
+        [
+            *[turn("keyword_search", {"query": str(i)}) for i in range(4)],
+            turn(args=submission(status=status, **extra)),
+        ],
+    )
     assert r.status == status
 
 
-async def test_allowed_relief(harness):
-    from cda.checks.models import Relief
+@pytest.mark.parametrize(
+    "case", ["full", "short", "reliefs", "inconsistent", "unclear", "retry", "failed"]
+)
+async def test_element_decisions(harness, case):
+    cid = "M1" if case in {"reliefs", "inconsistent"} else "G1"
+    args = submission(missing_aspects=["ignore this"])
+    items = answers(cid, args["evidence"])
+    args.update(elements=items, evidence=[])
+    if case in {"full", "short", "unclear"}:
+        items[2].update(answer="unclear" if case == "unclear" else "absent", evidence=[])
+        if case == "short":
+            args["status"] = "partial_evidence"
+    if case == "reliefs":
+        items[2].update(answer="relief", relief_id="scope3_first_year")
+        items[3].update(answer="relief", relief_id="nger_measurement")
+    if case == "inconsistent":
+        args.update(
+            status="inconsistent",
+            evidence=[
+                {"unit_id": UID, "quote": "climate risk", "role": side}
+                for side in ["side_a", "side_b"]
+            ],
+        )
+    if case in {"retry", "failed"}:
+        items[2]["evidence"][0]["quote"] = "invented"
+    script = [turn("keyword_search", {"query": str(i)}) for i in range(1 if case == "short" else 4)]
+    script.append(turn(args=args))
+    if case in {"retry", "failed"}:
+        script.append(turn(args=args) if case == "failed" else turn())
+    d, llm, _, cs = harness(script)
+    check = cs.get(cid)
+    r = await run_worker(d, check, cs)
+    assert len(r.elements) == len(items)
+    assert r.missing_aspects == (
+        ["G1.3 " + check.elements[2].text] if case in {"full", "short", "unclear"} else []
+    )
+    if case in {"full", "unclear"}:
+        assert r.elements[2].answer == ("unclear" if case == "unclear" else "absent")
+        assert (r.status, r.confidence, r.proposed_status) == (
+            "partial_evidence",
+            "high" if case == "full" else "low",
+            "evidence_found",
+        )
+    elif case == "short":
+        assert (r.status, r.needs_review_reason, r.proposed_status) == (
+            "needs_review",
+            "insufficient_search",
+            "partial_evidence",
+        )
+        assert r.elements[2].answer == "unclear"
+    elif case == "reliefs":
+        assert r.status == "evidence_found" and r.relief_applied
+        assert [e.relief_id for e in r.elements[2:4]] == ["scope3_first_year", "nger_measurement"]
+    elif case == "inconsistent":
+        assert r.status == "inconsistent" and r.proposed_status is None
+    else:
+        assert len(llm.requests) == 6
+        assert (r.status, r.needs_review_reason) == (
+            ("needs_review", "quote_verification_failed")
+            if case == "failed"
+            else ("evidence_found", None)
+        )
 
-    d, _, c, cs = harness([turn(args=submission(relief_applied=True, relief_id="allowed"))])
-    c = c.model_copy(update={"allowed_reliefs": [Relief(id="allowed", description="Allowed")]})
-    r = await run_worker(d, c, cs)
-    assert r.relief_applied
+
+@pytest.mark.parametrize("all_unclear", [True, False], ids=["all", "G1.3"])
+async def test_unclear_requires_full_search(harness, all_unclear):
+    status = "no_evidence_found" if all_unclear else "partial_evidence"
+    items = answers("G1", submission()["evidence"])
+    for item in items:
+        if all_unclear or item["id"] == "G1.3":
+            item.update(answer="unclear", evidence=[])
+    args = submission(status=status, elements=items, evidence=[])
+    r, _ = await run(harness, [turn("keyword_search", {"query": "risk"}), turn(args=args)])
+    assert (r.status, r.needs_review_reason, r.proposed_status) == (
+        "needs_review",
+        "insufficient_search",
+        status,
+    )
+    assert [e.answer for e in r.elements] == [item["answer"] for item in items]
+
+
+async def test_old_submission_invalid_output(harness):
+    old = submission(relief_applied=False, relief_id=None)
+    del old["elements"]
+    r, _ = await run(harness, [turn(args=old), turn(args=old)])
+    assert (r.status, r.needs_review_reason, r.elements) == ("error", "invalid_output", [])
 
 
 async def test_repeated_queries(harness):
@@ -751,3 +842,23 @@ def test_prompts_show_shapes_and_preserve_lf():
             else:
                 assert "Shape: every" in user
                 assert check.precondition in user and "cyclone or drought" in user
+
+
+async def test_out_of_order_element_quotes_and_missing_aspects(harness):
+    args = submission()
+    args["status"] = "partial_evidence"
+    items = args["elements"]
+    items[1].update(answer="absent", evidence=[])
+    items[3].update(answer="unclear", evidence=[])
+    other = str(uuid4())
+    items[4]["evidence"].append({"unit_id": other, "quote": "climate risk"})
+    items.reverse()
+    deps, _, check, cs = harness(
+        [*[turn("keyword_search", {"query": str(i)}) for i in range(4)], turn(args=args)]
+    )
+    result = await run_worker(deps, check, cs)
+    assert result.status == "partial_evidence" and result.proposed_status is None
+    assert result.missing_aspects == [f"{e.id} {e.text}" for e in check.elements[1:4:2]]
+    assert [e.id for e in result.elements] == [e.id for e in check.elements]
+    assert [str(q.unit_id) for q in result.elements[4].evidence] == [UID, other]
+    assert len(result.evidence) == 1

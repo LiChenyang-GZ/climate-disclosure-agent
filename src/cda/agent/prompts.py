@@ -30,20 +30,35 @@ def prompt_sha256(directory: Path | None = None) -> str:
     return hashlib.sha256(b"".join(_read(n, directory) for n in _NAMES)).hexdigest()
 
 
-def render(check: Check, min_searches: int) -> tuple[str, str]:
+def _check_values(check: Check) -> dict[str, Any]:
     values = {
         k: json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v
-        for k, v in check.model_dump().items()
+        for k, v in check.model_dump(exclude={"elements"}).items()
     }
+    if not check.elements:
+        values["elements"] = "Elements: none (answer the check as a whole)"
+    else:
+        lines = [
+            "Elements:",
+            "| ID | Required or optional | Text | Precondition | Reliefs |",
+            "|---|---|---|---|---|",
+        ]
+        for e in check.elements:
+            flag = "required" if e.required else "optional"
+            reliefs = ", ".join(e.reliefs) or "none"
+            lines.append(f"| {e.id} | {flag} | {e.text} | {e.precondition or 'none'} | {reliefs} |")
+        values["elements"] = "\n".join(lines)
+    return values
+
+
+def render(check: Check, min_searches: int) -> tuple[str, str]:
+    values = _check_values(check)
     values["min_searches"] = min_searches
     return _read(_NAMES[0]).decode(), _read(_NAMES[1]).decode().format(**values)
 
 
 def render_method_b(check: Check, context: list[dict[str, Any]]) -> tuple[str, str]:
-    values = {
-        k: json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v
-        for k, v in check.model_dump().items()
-    }
+    values = _check_values(check)
     blocks = []
     for number, unit in enumerate(context, 1):
         blocks.append(
@@ -58,10 +73,7 @@ def render_method_b(check: Check, context: list[dict[str, Any]]) -> tuple[str, s
 
 
 def render_lc(check: Check, pack_text: str) -> tuple[str, str, str]:
-    values = {
-        k: json.dumps(v, ensure_ascii=False) if isinstance(v, list) else v
-        for k, v in check.model_dump().items()
-    }
+    values = _check_values(check)
     return (
         _read("lc_system.md").decode(),
         pack_text,

@@ -15,6 +15,8 @@ async def test_markdown_report_golden(monkeypatch, final):
         return [
             {
                 "id": "finding",
+                "elements_met": 5,
+                "elements_required": 6,
                 "check_id": "G1",
                 "title": "Board oversight",
                 "status": "evidence_found",
@@ -22,6 +24,8 @@ async def test_markdown_report_golden(monkeypatch, final):
             },
             {
                 "id": None,
+                "elements_met": None,
+                "elements_required": None,
                 "check_id": "G2",
                 "title": "Management role",
                 "status": "not_checked",
@@ -39,6 +43,7 @@ async def test_markdown_report_golden(monkeypatch, final):
                 },
                 {"filename": "supplement.pdf", "pdf_page": 2, "quote": "More evidence"},
             ],
+            "elements": [{"id": "G1.1", "answer": "relief", "text": "*text* | <tag>"}],
             "reviews": [{"decision": "accept", "note": "Checked | carefully\nthanks"}],
         }
 

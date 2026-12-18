@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from element_answers import answers
 from sqlalchemy import insert, text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
@@ -119,6 +120,29 @@ async def setup(db):
     }
 
 
+class DispatchFake:
+    """Answer the current check even when concurrent workers arrive out of order."""
+
+    def __init__(self, unit):
+        self.unit = unit
+
+    async def complete(self, **kwargs):
+        messages = kwargs["messages"]
+        cid = messages[-1].content.split(":", 1)[0].removeprefix("Check ")
+        reference = "u1" if len(messages) == 3 else str(self.unit)
+        evidence = [{"unit_id": reference, "quote": "climate risk", "role": "supports"}]
+        submission = {
+            "status": "evidence_found",
+            "rationale": "Found the cited report text.",
+            "missing_aspects": [],
+            "elements": answers(cid, evidence),
+            "evidence": evidence,
+            "facts": [],
+        }
+        turn = FakeTurn(tool_calls=[("submit_finding", submission)])
+        return await FakeLLM([turn]).complete(**kwargs)
+
+
 @pytest.fixture
 async def run_env(pg_url):
     await asyncio.to_thread(command.upgrade, _alembic_config(pg_url), "head")
@@ -184,33 +208,7 @@ async def run_env(pg_url):
         )
     try:
         async with open_checkpointer(pg_url) as saver:
-            llm = FakeLLM(
-                [
-                    FakeTurn(
-                        tool_calls=[
-                            (
-                                "submit_finding",
-                                {
-                                    "status": "evidence_found",
-                                    "rationale": "Found",
-                                    "missing_aspects": [],
-                                    "relief_applied": False,
-                                    "relief_id": None,
-                                    "evidence": [
-                                        {
-                                            "unit_id": str(unit),
-                                            "quote": "climate risk",
-                                            "role": "supports",
-                                        }
-                                    ],
-                                    "facts": [],
-                                },
-                            )
-                        ]
-                    )
-                    for _ in range(2)
-                ]
-            )
+            llm = DispatchFake(unit)
             deps = RunDeps(
                 llm=llm, models=ModelTable.load(), embedder=HashEmbedder(), checkpointer=saver
             )

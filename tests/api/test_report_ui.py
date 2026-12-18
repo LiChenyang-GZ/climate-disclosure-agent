@@ -114,3 +114,85 @@ async def test_final_export_has_disclaimer_but_no_notice(api):
     assert data["header"]["disclaimer"] == DISCLAIMER
     assert rows[1] == ["disclaimer", DISCLAIMER]
     assert all(row[0] != "notice" for row in rows)
+
+
+async def test_element_detail_rows_and_exports(api):
+    from sqlalchemy import select
+
+    from cda.db.models import Evidence, FindingElement, Unit
+
+    rid = (await run(api))["id"]
+    fid = await finding(api, rid)
+
+    async def row():
+        return next(
+            r for r in (await api[0].get(f"/runs/{rid}/findings")).json() if r["check_id"] == "G1"
+        )
+
+    legacy = await row()
+    assert legacy["elements_met"] is legacy["elements_required"] is None
+    assert (await api[0].get(f"/findings/{fid}")).json()["elements"] == []
+    async with api[1].begin() as conn:
+        uid = await conn.scalar(select(Unit.id).limit(1))
+        for n in range(6, 0, -1):
+            await conn.execute(
+                insert(FindingElement).values(
+                    finding_id=fid,
+                    element_id=f"G1.{n}",
+                    required=True,
+                    answer="absent" if n == 3 else "present",
+                )
+            )
+        await conn.execute(
+            insert(Evidence).values(
+                finding_id=fid,
+                unit_id=uid,
+                quote="oversight",
+                role="supports",
+                element_id="G1.2",
+                verified=True,
+            )
+        )
+    detail = (await api[0].get(f"/findings/{fid}")).json()
+    assert [e["id"] for e in detail["elements"]] == [f"G1.{n}" for n in range(1, 7)]
+    assert detail["elements"][1]["evidence"] == detail["evidence"]
+    assert detail["evidence"][0]["element_id"] == "G1.2"
+    current = await row()
+    assert (current["elements_met"], current["elements_required"]) == (5, 6)
+    md, data, csv_rows = await exports(api, rid)
+    assert "5/6" in md and "Elements" in md and "| Absent |" in md
+    assert data["findings"][0]["elements"] == detail["elements"]
+    header = next(r for r in csv_rows if r[0] == "check_id")
+    cells = dict(zip(header, next(r for r in csv_rows if r[0] == "G1")))
+    assert (cells["elements_met"], cells["elements_required"]) == ("5", "6")
+    assert cells["elements"].startswith("G1.1=present; G1.2=present; G1.3=absent")
+
+
+async def test_counts_exclude_optional_and_inapplicable_elements(api):
+    from cda.db.models import FindingElement
+
+    rid = (await run(api))["id"]
+    a4 = await finding(api, rid, "A4")
+    m3 = await finding(api, rid, "M3")
+    async with api[1].begin() as conn:
+        for fid, eid, required, answer in [
+            (a4, "A4.1", True, "absent"),
+            (a4, "A4.2", False, "present"),
+            (a4, "A4.3", False, "present"),
+            (m3, "M3.1", True, "relief"),
+            (m3, "M3.2", True, "present"),
+            (m3, "M3.3", True, "absent"),
+            (m3, "M3.4", True, "unclear"),
+            (m3, "M3.5", True, "not_applicable"),
+            (m3, "M3.6", True, "not_applicable"),
+        ]:
+            await conn.execute(
+                insert(FindingElement).values(
+                    finding_id=fid, element_id=eid, required=required, answer=answer
+                )
+            )
+    rows = (await api[0].get(f"/runs/{rid}/findings")).json()
+    counts = {r["check_id"]: (r["elements_met"], r["elements_required"]) for r in rows}
+    assert counts["A4"] == (0, 1)
+    assert counts["M3"] == (2, 4)
+    assert counts["G1"] == (None, None)

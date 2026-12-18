@@ -175,6 +175,38 @@ export interface RunDetail {
   model?: string | null;
 }
 
+export type ElementAnswer = "present" | "absent" | "unclear" | "relief" | "not_applicable";
+
+export interface EvidenceCard {
+  id: string;
+  element_id: string | null;
+  filename: string;
+  pdf_page: number;
+  quote: string;
+  verified: boolean;
+  link: string;
+}
+
+export interface FindingElement {
+  id: string;
+  required: boolean;
+  text: string;
+  precondition: string | null;
+  answer: ElementAnswer;
+  relief_id: string | null;
+  note: string | null;
+  evidence: EvidenceCard[];
+}
+
+export interface FindingDetail {
+  id: string;
+  run_id: string;
+  check_id: string;
+  status: FindingStatus;
+  elements: FindingElement[];
+  evidence: EvidenceCard[];
+}
+
 export interface FindingRow {
   id: string | null;
   check_id: string;
@@ -186,6 +218,8 @@ export interface FindingRow {
   source?: string;
   proposed_status?: FindingStatus | null;
   relief_applied?: boolean;
+  elements_met?: number | null;
+  elements_required?: number | null;
   evidence_count?: number;
   review_state?: "none" | "reviewed";
 }

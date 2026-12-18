@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from cda.checks.loader import load_check_set
+from cda.checks.models import Check, element_status
 from cda.parsing.parts import load_parts_file, resolve_part
 
 Difficulty = Literal["direct", "paraphrase", "split", "table"]
@@ -48,6 +49,14 @@ class Scan(StrictModel):
         return self
 
 
+class ElementLabel(StrictModel):
+    id: str
+    status: Literal["present", "absent", "relief", "not_applicable"]
+    relief: str | None = None
+    unsure: bool = False
+    evidence: list[Evidence] = Field(default_factory=list)
+
+
 class Cell(StrictModel):
     check_id: CheckId
     status: Literal[
@@ -58,6 +67,41 @@ class Cell(StrictModel):
     unsure: bool = False
     evidence: list[Evidence] = Field(default_factory=list)
     scanned: list[Scan] = Field(default_factory=list)
+    elements: list[ElementLabel] = Field(default_factory=list, exclude_if=lambda items: not items)
+
+    def validate_elements(self, check: Check) -> None:
+        if not self.elements:
+            return
+        labels = {label.id: label for label in self.elements}
+        if (
+            check.shape != "present"
+            or len(self.elements) != len(check.elements)
+            or labels.keys() != {e.id for e in check.elements}
+        ):
+            raise ValueError(f"{check.id}: label each element exactly once")
+        for e in check.elements:
+            label = labels[e.id]
+            if bool(label.evidence) != (label.status in {"present", "relief"}):
+                raise ValueError(f"{e.id}: evidence disagrees with status")
+            if label.status == "relief":
+                if label.relief not in e.reliefs:
+                    raise ValueError(f"{e.id}: relief not allowed")
+            elif label.relief is not None:
+                raise ValueError(f"{e.id}: unexpected relief")
+            if label.status == "not_applicable" and not e.precondition:
+                raise ValueError(f"{e.id}: no precondition")
+        status = element_status((e.required, labels[e.id].status) for e in check.elements)
+        expected = {
+            "evidence_found": "found",
+            "partial_evidence": "partial",
+            "no_evidence_found": "not_found",
+            "not_applicable": "not_applicable",
+        }
+        if self.status not in {"inconsistent", expected[status]}:
+            raise ValueError(f"{check.id}: status disagrees with element labels")
+
+    def all_evidence(self) -> list[Evidence]:
+        return self.evidence + [e for label in self.elements for e in label.evidence]
 
     @model_validator(mode="after")
     def coverage(self) -> Self:
@@ -125,11 +169,12 @@ class AnswerKey(StrictModel):
             if any(e.document not in names for e in issue.locations):
                 raise ValueError("unknown issue document")
         for c in self.cells:
+            c.validate_elements(checks.get(c.check_id))
             if c.relief_applied is not None and c.relief_applied not in {
                 r.id for r in checks.get(c.check_id).allowed_reliefs
             }:
                 raise ValueError("relief not allowed for check")
-            if any(e.document not in names for e in c.evidence + c.scanned):
+            if any(e.document not in names for e in c.all_evidence() + c.scanned):
                 raise ValueError("unknown document")
             if (
                 c.status in ("not_found", "inconsistent")
@@ -145,7 +190,7 @@ def load_answer_key(path: str | Path) -> AnswerKey:
     parts = {d.filename: d for d in load_parts_file(path.parent / "parts.yaml").documents}
     if set(parts) != {d.filename for d in key.documents}:
         raise ValueError("parts documents disagree with key")
-    evidence = [e for c in key.cells for e in c.evidence] + [
+    evidence = [e for c in key.cells for e in c.all_evidence()] + [
         e for i in key.planted_issues for e in i.locations
     ]
     for e in evidence:

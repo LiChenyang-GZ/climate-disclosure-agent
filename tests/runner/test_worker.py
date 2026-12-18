@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from alembic.config import Config
+from element_answers import answers
 from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -83,8 +84,12 @@ class CheckLLM:
                                 else "evidence_found",
                                 "rationale": "Located",
                                 "missing_aspects": [],
-                                "relief_applied": False,
-                                "relief_id": None,
+                                "elements": answers(
+                                    cid,
+                                    []
+                                    if cid in self.review
+                                    else [{"unit_id": str(self.unit), "quote": "climate risk"}],
+                                ),
                                 "evidence": []
                                 if cid in self.review
                                 else [

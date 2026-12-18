@@ -1,6 +1,7 @@
 from uuid import uuid4
 
 import pytest
+from element_answers import answers
 from sqlalchemy import func, insert, text
 from sqlalchemy.exc import IntegrityError
 
@@ -98,7 +99,7 @@ from sqlalchemy import select
 from cda.agent.finding import FactArgs
 from cda.agent.state import WorkerResult
 from cda.agent.store import store_finding
-from cda.db.models import Evidence, Fact, Finding
+from cda.db.models import Evidence, Fact, Finding, FindingElement
 from cda.verify.evidence import EvidenceCheck
 
 
@@ -194,23 +195,34 @@ async def test_storage_proposed_status(db, setup, run_id):
 
 @pytest.mark.parametrize("method", ["A", "C"])
 @pytest.mark.parametrize(
-    "case", ["found", "low", "partial", "none", "inconsistent", "relief", "foreign", "injection"]
+    "case",
+    [
+        "found",
+        "low",
+        "partial",
+        "none",
+        "inconsistent",
+        "relief",
+        "foreign",
+        "injection",
+        "short",
+        "bad_element",
+    ],
 )
 async def test_real_worker(db, setup, run_id, method, case):
     from cda.agent.budget import MemoryBudget
     from cda.agent.worker_graph import WorkerDeps, run_worker
     from cda.checks.loader import load_check_set
-    from cda.checks.models import FactSpec, Relief
+    from cda.checks.models import FactSpec
     from cda.db.models import LLMCall
     from cda.llm.cost import ModelTable
     from cda.llm.fake import FakeLLM, FakeTurn
 
     ctx = setup["ctx"]
     cs = load_check_set()
-    check = cs.checks[0].model_copy(
+    check = cs.get("M1" if case in {"inconsistent", "relief"} else "G1").model_copy(
         update={
             "facts": [FactSpec(name="amount", unit="t", description="Amount")],
-            "allowed_reliefs": [Relief(id="allowed", description="Allowed")],
         }
     )
     uid = next(u for d, u in setup["units"] if d == setup["annual"])
@@ -244,7 +256,7 @@ async def test_real_worker(db, setup, run_id, method, case):
         status = "inconsistent"
         evidence[0]["role"] = "side_a"
         evidence.append({"unit_id": str(uid_b), "quote": "climate risk", "role": "side_b"})
-    if case == "partial":
+    if case in {"partial", "short"}:
         status = "partial_evidence"
     if case == "none":
         status = "no_evidence_found"
@@ -253,11 +265,21 @@ async def test_real_worker(db, setup, run_id, method, case):
         "status": status,
         "rationale": "Located evidence",
         "missing_aspects": ["Missing"] if case == "partial" else [],
-        "relief_applied": case == "relief",
-        "relief_id": "allowed" if case == "relief" else None,
+        "elements": answers(
+            check.id,
+            evidence,
+            partial=case == "partial",
+            relief="scope3_first_year" if case == "relief" else None,
+        ),
         "evidence": evidence,
         "facts": [],
     }
+    if case == "short":
+        args["elements"][2].update(answer="absent", evidence=[])
+    if case == "bad_element":
+        args["elements"][2]["evidence"][0]["quote"] = "fabricated"
+    if case == "relief":
+        args["elements"][3].update(answer="relief", relief_id="nger_measurement")
     if case == "found":
         args["facts"] = [
             {
@@ -280,7 +302,7 @@ async def test_real_worker(db, setup, run_id, method, case):
             {"query": "climate", "part_ids": [setup["part"]] if case == "low" else None},
         )
     ]
-    if case == "none":
+    if case in {"partial", "none"}:
         script.extend(call("keyword_search", {"query": q}) for q in ["weather", "flood", "risk"])
     script.extend(
         [
@@ -288,7 +310,7 @@ async def test_real_worker(db, setup, run_id, method, case):
             call("submit_finding", args),
         ]
     )
-    if case in {"foreign", "injection"}:
+    if case in {"foreign", "injection", "bad_element"}:
         script.append(call("submit_finding", args))
     llm = FakeLLM(script)
     deps = WorkerDeps(
@@ -305,7 +327,9 @@ async def test_real_worker(db, setup, run_id, method, case):
         budget=MemoryBudget(Decimal(10)),
     )
     result = await run_worker(deps, check, cs)
-    assert result.status == ("needs_review" if case in {"foreign", "injection"} else status)
+    assert result.status == (
+        "needs_review" if case in {"foreign", "injection", "short", "bad_element"} else status
+    )
     if case == "injection":
         assert result.needs_review_reason == "quote_verification_failed"
         assert len(result.evidence) == 1
@@ -320,6 +344,45 @@ async def test_real_worker(db, setup, run_id, method, case):
     stored = (await db.execute(select(Finding.__table__).where(Finding.id == fid))).mappings().one()
     assert stored["status"] == result.status
     assert stored["relief_applied"] == (case == "relief")
+    records = (
+        (
+            await db.execute(
+                select(FindingElement)
+                .where(FindingElement.finding_id == fid)
+                .order_by(FindingElement.element_id)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    assert len(records) == len(check.elements)
+    if case == "short":
+        assert stored["needs_review_reason"] == "insufficient_search"
+        assert stored["proposed_status"] == "partial_evidence"
+        assert {row.element_id: row.answer for row in records} == {
+            e.id: "unclear" if e.id == "G1.3" else "present" for e in check.elements
+        }
+    if case == "bad_element":
+        assert stored["needs_review_reason"] == "quote_verification_failed"
+        assert (
+            await db.scalar(
+                select(Evidence.verified).where(
+                    Evidence.finding_id == fid, Evidence.element_id == "G1.3"
+                )
+            )
+            is False
+        )
+    if case == "relief":
+        assert [e.relief_id for e in records[2:4]] == ["scope3_first_year", "nger_measurement"]
+    if case == "found":
+        cards = (
+            await db.execute(
+                select(Evidence.element_id, Evidence.quote)
+                .where(Evidence.finding_id == fid, Evidence.element_id.is_not(None))
+                .order_by(Evidence.element_id)
+            )
+        ).all()
+        assert cards == [(e.id, "climate risk") for e in check.elements]
     calls = (
         (
             await db.execute(
@@ -333,3 +396,12 @@ async def test_real_worker(db, setup, run_id, method, case):
     if case == "foreign":
         assert not (await db.execute(select(Evidence.id).where(Evidence.finding_id == fid))).all()
     assert ("semantic_search" in {t.name for t in llm.requests[0]["tools"]}) == (method == "C")
+
+
+@pytest.mark.parametrize("status", ["error", "not_checked"])
+async def test_no_submission_no_elements(db, run_id, status):
+    result = WorkerResult("G1", status, None, "", [], False, None, [], [], 0, 0, 0, Decimal(0))
+    fid = await store_finding(db, run_id, result)
+    assert not (
+        await db.execute(select(FindingElement).where(FindingElement.finding_id == fid))
+    ).all()

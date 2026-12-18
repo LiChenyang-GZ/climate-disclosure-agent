@@ -10,6 +10,7 @@ from uuid import uuid4
 import pytest
 from alembic import command
 from conftest import _alembic_config
+from element_answers import answers
 from sqlalchemy import func, insert, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -81,8 +82,12 @@ class CheckLLM:
                                 else "evidence_found",
                                 "rationale": "Located",
                                 "missing_aspects": [],
-                                "relief_applied": False,
-                                "relief_id": None,
+                                "elements": answers(
+                                    cid,
+                                    []
+                                    if cid in self.review
+                                    else [{"unit_id": str(self.unit), "quote": "climate risk"}],
+                                ),
                                 "evidence": []
                                 if cid in self.review
                                 else [
@@ -234,8 +239,10 @@ class RepeatingClient:
                             "status": "evidence_found",
                             "rationale": "Found the cited report text.",
                             "missing_aspects": [],
-                            "relief_applied": False,
-                            "relief_id": None,
+                            "elements": answers(
+                                re.search(r"Check (\w+):", kwargs["messages"][-1].content)[1],
+                                [{"unit_id": "u1", "quote": "climate risk"}],
+                            ),
                             "evidence": [
                                 {"unit_id": "u1", "quote": "climate risk", "role": "supports"}
                             ],
@@ -258,8 +265,9 @@ class RepeatingClient:
                                 "status": "evidence_found",
                                 "rationale": "Found the cited report text.",
                                 "missing_aspects": [],
-                                "relief_applied": False,
-                                "relief_id": None,
+                                "elements": answers(
+                                    cid, [{"unit_id": str(self.unit_id), "quote": "climate risk"}]
+                                ),
                                 "evidence": [
                                     {
                                         "unit_id": str(self.unit_id),
@@ -316,9 +324,8 @@ async def test_lc_unknown_reference_waits_for_review_without_child_rows(
         "status": "evidence_found",
         "rationale": "Attempted to cite a report passage.",
         "missing_aspects": [],
-        "relief_applied": False,
-        "relief_id": None,
-        "evidence": [{"unit_id": reference, "quote": "climate risk", "role": "supports"}],
+        "elements": answers("S4", [{"unit_id": reference, "quote": "climate risk"}]),
+        "evidence": [],
         "facts": [
             {
                 "name": "climate_financial_effect",

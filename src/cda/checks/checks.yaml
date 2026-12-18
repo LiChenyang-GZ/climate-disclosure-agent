@@ -17,13 +17,20 @@
 #
 # Wording rule: checks locate evidence; they never judge compliance.
 
-version: "2026.12.2"
+version: "2026.12.3"
 
 defaults:
   min_searches: 4
 
 checks:
   - id: G1
+    elements:
+      - {id: G1.1, required: true, text: "Identifies the governance body or individual responsible for oversight of climate-related risks and opportunities"}
+      - {id: G1.2, required: true, text: "How those responsibilities are reflected in terms of reference, mandates, role descriptions or policies"}
+      - {id: G1.3, required: true, text: "How the body determines that appropriate skills and competencies are available or will be developed to oversee climate-related strategies"}
+      - {id: G1.4, required: true, text: "How and how often the body is informed about climate-related risks and opportunities"}
+      - {id: G1.5, required: true, text: "How the body takes climate-related risks and opportunities into account when overseeing strategy, major transactions and risk management"}
+      - {id: G1.6, required: true, text: "How the body oversees the setting of climate-related targets and monitors progress towards them, including whether related metrics are included in remuneration policies"}
     shape: present
     title: Board oversight of climate-related risks and opportunities
     pillar: governance
@@ -53,6 +60,10 @@ checks:
     inconsistency_types: []
 
   - id: G2
+    elements:
+      - {id: G2.1, required: true, text: "The management-level position or committee to which the climate-related role is delegated"}
+      - {id: G2.2, required: true, text: "How oversight is exercised over that position or committee (for example reporting lines to the board)"}
+      - {id: G2.3, required: true, text: "Whether management uses controls and procedures to support the oversight of climate-related risks and opportunities, and how they are integrated with other internal functions"}
     shape: present
     title: Management's role in climate-related risks and opportunities
     pillar: governance
@@ -79,6 +90,12 @@ checks:
     inconsistency_types: []
 
   - id: S1
+    elements:
+      - {id: S1.1, required: true, text: "Describes specific climate-related risks that could reasonably be expected to affect the entity's prospects"}
+      - {id: S1.2, required: true, text: "Describes specific climate-related opportunities that could reasonably be expected to affect the entity's prospects"}
+      - {id: S1.3, required: true, text: "Each identified risk is classified as a physical risk (acute or chronic) or a transition risk"}
+      - {id: S1.4, required: true, text: "The time horizon (short, medium or long term) over which each risk and opportunity could reasonably be expected to occur"}
+      - {id: S1.5, required: true, text: "How short, medium and long term are defined and how the definitions link to the entity's planning horizons"}
     shape: present
     title: Climate-related risks and opportunities and time horizons
     pillar: strategy
@@ -110,6 +127,10 @@ checks:
     min_searches: 5
 
   - id: S2
+    elements:
+      - {id: S2.1, required: true, text: "Current effects of climate-related risks and opportunities on the business model and value chain"}
+      - {id: S2.2, required: true, text: "Anticipated effects of climate-related risks and opportunities on the business model and value chain"}
+      - {id: S2.3, required: true, text: "Where in the business model and value chain climate-related risks and opportunities are concentrated (for example geographies, facilities or asset types)"}
     shape: present
     title: Effects on the business model and value chain
     pillar: strategy
@@ -137,6 +158,13 @@ checks:
     inconsistency_types: []
 
   - id: S3
+    elements:
+      - {id: S3.1, required: true, text: "Current and anticipated changes to the business model, including resource allocation, in response to climate-related risks and opportunities"}
+      - {id: S3.2, required: true, text: "Current and anticipated direct and indirect mitigation and adaptation efforts"}
+      - {id: S3.3, required: true, text: "Any climate-related transition plan, including its key assumptions and dependencies, or an explicit statement that the entity has none"}
+      - {id: S3.4, required: true, text: "How the entity plans to achieve its climate-related targets"}
+      - {id: S3.5, required: true, text: "How these activities are resourced now and how they are planned to be resourced"}
+      - {id: S3.6, required: true, reliefs: [no_prior_period_progress], text: "Quantitative and qualitative information about progress on plans disclosed in previous reporting periods"}
     shape: present
     title: Strategy and decision-making, including any transition plan
     pillar: strategy
@@ -171,6 +199,12 @@ checks:
     min_searches: 5
 
   - id: S4
+    elements:
+      - {id: S4.1, required: true, reliefs: [not_separately_identifiable], text: "Current financial effects of climate-related risks and opportunities on financial position, financial performance and cash flows (amounts or ranges)"}
+      - {id: S4.2, required: true, text: "Climate-related risks and opportunities for which there is a significant risk of a material adjustment to the carrying amounts of assets and liabilities within the next annual reporting period, or a statement that there are none"}
+      - {id: S4.3, required: true, reliefs: [not_separately_identifiable, lacks_skills_capabilities_resources], text: "How financial position is expected to change over the short, medium and long term, considering investment and disposal plans and planned sources of funding"}
+      - {id: S4.4, required: true, reliefs: [not_separately_identifiable, lacks_skills_capabilities_resources], text: "How financial performance and cash flows are expected to change over the short, medium and long term"}
+      - {id: S4.5, required: true, precondition: "The entity does not give quantitative information for at least one current or anticipated financial effect", text: "Where quantitative information is not given: an explanation of why, and qualitative information that identifies the line items, totals and subtotals likely to be affected"}
     shape: present
     title: Current and anticipated financial effects
     pillar: strategy
@@ -211,6 +245,13 @@ checks:
     min_searches: 5
 
   - id: S5
+    elements:
+      - {id: S5.1, required: true, text: "Climate-related scenario analysis using a scenario consistent with limiting global warming to 1.5 degrees Celsius above pre-industrial levels"}
+      - {id: S5.2, required: true, text: "Climate-related scenario analysis using a scenario with global warming well exceeding 2 degrees Celsius (2.5 degrees Celsius or more)"}
+      - {id: S5.3, required: true, reliefs: [qualitative_scenario_analysis], text: "The assessment of climate resilience and its implications for the entity's strategy and business model"}
+      - {id: S5.4, required: true, text: "Significant areas of uncertainty in the resilience assessment and the entity's capacity to adjust or adapt its strategy and business model"}
+      - {id: S5.5, required: true, text: "Inputs and key assumptions of the scenario analysis: which scenarios and their sources, whether they relate to physical or transition risks, the time horizons and the scope of operations covered"}
+      - {id: S5.6, required: true, text: "When in the reporting period the climate-related scenario analysis was carried out"}
     shape: present
     title: Scenario analysis with a 1.5°C and a ≥2.5°C scenario
     pillar: strategy
@@ -249,6 +290,13 @@ checks:
     min_searches: 6
 
   - id: R1
+    elements:
+      - {id: R1.1, required: true, text: "Inputs and parameters used to identify climate-related risks (for example data sources and scope of operations), and whether and how scenario analysis informs their identification"}
+      - {id: R1.2, required: true, text: "How the nature, likelihood and magnitude of the effects of climate-related risks are assessed"}
+      - {id: R1.3, required: true, text: "Whether and how climate-related risks are prioritised relative to other types of risk"}
+      - {id: R1.4, required: true, text: "How climate-related risks are monitored"}
+      - {id: R1.5, required: true, text: "The processes used to identify, assess, prioritise and monitor climate-related opportunities"}
+      - {id: R1.6, required: true, text: "The extent to which, and how, these processes are integrated into the entity's overall risk management process"}
     shape: present
     title: Risk management process and integration
     pillar: risk_management
@@ -279,6 +327,12 @@ checks:
     inconsistency_types: []
 
   - id: M1
+    elements:
+      - {id: M1.1, required: true, text: "Absolute gross Scope 1 greenhouse gas emissions for the reporting period, in tonnes of CO2-e"}
+      - {id: M1.2, required: true, text: "Location-based Scope 2 greenhouse gas emissions for the reporting period, in tonnes of CO2-e"}
+      - {id: M1.3, required: true, reliefs: [scope3_first_year], text: "Scope 3 greenhouse gas emissions, with the Scope 3 categories included"}
+      - {id: M1.4, required: true, reliefs: [nger_measurement], text: "The measurement approach, inputs and assumptions used to measure greenhouse gas emissions, and the reasons for choosing them"}
+      - {id: M1.5, required: true, text: "Scope 1 and Scope 2 emissions disaggregated between the consolidated accounting group and other investees"}
     shape: present
     title: Scope 1, Scope 2 and Scope 3 greenhouse gas emissions
     pillar: metrics_targets
@@ -330,6 +384,13 @@ checks:
     inconsistency_types: [T3]
 
   - id: M2
+    elements:
+      - {id: M2.1, required: true, text: "The amount and percentage of assets or business activities vulnerable to climate-related transition risks"}
+      - {id: M2.2, required: true, text: "The amount and percentage of assets or business activities vulnerable to climate-related physical risks"}
+      - {id: M2.3, required: true, text: "The amount and percentage of assets or business activities aligned with climate-related opportunities"}
+      - {id: M2.4, required: true, text: "The amount of capital expenditure, financing or investment deployed towards climate-related risks and opportunities"}
+      - {id: M2.5, required: true, text: "The internal carbon price used in decision-making, or a statement that the entity does not use one"}
+      - {id: M2.6, required: true, text: "The percentage of executive management remuneration linked to climate-related considerations, or a statement that none is"}
     shape: present
     title: Cross-industry metrics
     pillar: metrics_targets
@@ -370,6 +431,13 @@ checks:
     min_searches: 5
 
   - id: M3
+    elements:
+      - {id: M3.1, required: true, reliefs: [no_targets_set], text: "For each climate-related target: the metric used and the objective of the target"}
+      - {id: M3.2, required: true, reliefs: [no_targets_set], text: "For each target: the period over which it applies, the base period, and any milestones or interim targets"}
+      - {id: M3.3, required: true, reliefs: [no_targets_set], text: "Performance against each target and an analysis of trends or changes in performance"}
+      - {id: M3.4, required: true, reliefs: [no_targets_set], text: "How each target was set and is reviewed, including whether it was validated by a third party"}
+      - {id: M3.5, required: true, precondition: "The entity has at least one greenhouse gas emissions target", text: "For each greenhouse gas emissions target: the gases and scopes covered, whether it is a gross or net target, and the planned use of carbon credits"}
+      - {id: M3.6, required: true, precondition: "The entity has facilities covered by an emissions target it is required to meet by law or regulation (for example Safeguard Mechanism baselines)", text: "Targets the entity is required to meet by law or regulation, such as Safeguard Mechanism baselines, are disclosed among its targets"}
     shape: present
     title: Climate targets, including regulatory targets, and progress
     pillar: metrics_targets
@@ -594,6 +662,10 @@ checks:
     inconsistency_types: [T5]
 
   - id: A4
+    elements:
+      - {id: A4.1, required: true, text: "The mandatory climate disclosures can be identified: a clearly labelled sustainability report or section, or an index that maps AASB S2 requirements to their locations"}
+      - {id: A4.2, required: false, text: "An AASB S2 or IFRS S2 index table that maps requirements to pages or sections"}
+      - {id: A4.3, required: false, text: "Voluntary climate content is distinguished from the mandatory disclosures (for example marked or separated)"}
     shape: present
     title: Mandatory disclosures clearly identifiable
     pillar: asic_review
