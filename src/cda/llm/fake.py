@@ -198,6 +198,39 @@ def _finding(messages: list[Message]) -> dict[str, Any]:
         words = words[1 if snippet.startswith("…") else 0 : -1 if snippet.endswith("…") else None]
         if words:
             evidence.append({"unit_id": hit["unit_id"], "quote": " ".join(words[:8])})
+    questions = next(
+        (
+            m.content
+            for m in messages
+            if m.role == "user" and "\nQuestions:\n| ID | Key |" in (m.content or "")
+        ),
+        None,
+    )
+    if questions:
+        rows = re.findall(r"^\| (\w+\.\d+) \| (\w+) \| (\w+) \|", questions, re.MULTILINE)
+        return {
+            "status": "evidence_found" if evidence else "no_evidence_found",
+            "rationale": "Scripted static questions only.",
+            "objects": [
+                {
+                    "object_id": "single",
+                    "answers": [
+                        {
+                            "id": eid,
+                            "question": key,
+                            "answer": "present" if evidence else "absent",
+                            "refs": [1] if evidence else [],
+                            "note": None,
+                            "relief_id": None,
+                        }
+                        for eid, key, per in rows
+                        if per == "single"
+                    ],
+                }
+            ],
+            "evidence": [dict(item, id=1, role="supports") for item in evidence],
+            "facts": [],
+        }
     return {
         "status": "no_issue_found"
         if check and check.shape != "present"

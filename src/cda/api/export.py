@@ -60,7 +60,10 @@ def status_cell(row: dict[str, Any]) -> str:
 def awaiting_review(rows: list[dict[str, Any]]) -> int:
     """Findings a reviewer still has to look at: the rule that keeps a run from Final."""
     return sum(
-        1 for r in rows if r["status"] == "needs_review" and r.get("review_state") != "reviewed"
+        1
+        for r in rows
+        if (r["status"] == "needs_review" or r.get("review_reasons"))
+        and r.get("review_state") != "reviewed"
     )
 
 
@@ -155,15 +158,32 @@ async def export_response(
             ]
             content += "| " + " | ".join(cells) + " |\n"
         for row in rows:
+            if row.get("review_reasons"):
+                content += f"\n**Review reasons for {row['check_id']}**\n\n"
+                content += "".join(f"- {markdown(reason)}\n" for reason in row["review_reasons"])
             if not row["elements"]:
                 continue
             content += (
                 f"\n## Elements for {row['check_id']}\n\n| ID | Answer | Text |\n|---|---|---|\n"
             )
             for element in row["elements"]:
-                answer = element["answer"]
-                label = "Relief applied" if answer == "relief" else status_label(answer)
-                content += f"| {element['id']} | {label} | {markdown(element['text'])} |\n"
+                for item in element.get("questions", [element]):
+                    answer = item["answer"]
+                    label = "Relief applied" if answer == "relief" else status_label(answer)
+                    key, description = element["id"], markdown(item["text"])
+                    if "questions" in element:
+                        key += (
+                            "/" + markdown(item["question_key"]) + "/" + markdown(item["object_id"])
+                        )
+                        for field in ("relief_id", "note"):
+                            if item[field]:
+                                description += " · " + markdown(item[field])
+                        for card in item["evidence"]:
+                            description += (
+                                f" · {markdown(card['filename'])} p.{card['pdf_page']} "
+                                f"“{markdown(card['quote'])}”"
+                            )
+                    content += f"| {key} | {label} | {description} |\n"
         return Response(
             content,
             media_type="text/markdown",
@@ -187,10 +207,15 @@ async def export_response(
         "elements_met",
         "elements_required",
         "elements",
+        "review_reasons",
     ]
     writer.writerow(keys)
     for row in rows:
-        row["elements"] = "; ".join(f"{e['id']}={e['answer']}" for e in row["elements"])
+        row["review_reasons"] = "; ".join(row.get("review_reasons", []))
+        if any("questions" in e for e in row["elements"]):
+            row["elements"] = json.dumps(jsonable_encoder(row["elements"]), ensure_ascii=False)
+        else:
+            row["elements"] = "; ".join(f"{e['id']}={e['answer']}" for e in row["elements"])
         writer.writerow(
             [
                 csv_cell(

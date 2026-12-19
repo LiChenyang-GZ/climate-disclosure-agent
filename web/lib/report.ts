@@ -22,8 +22,13 @@ export function sourceLabel(standard: string | undefined): string {
 }
 
 /** Findings that still need a reviewer: the rule that keeps a run from Final. */
+function pending(row: FindingRow): boolean {
+  return row.review_state !== "reviewed" &&
+    (row.status === "needs_review" || Boolean(row.review_reasons?.length));
+}
+
 export function awaitingReview(rows: FindingRow[]): number {
-  return rows.filter((r) => r.status === "needs_review" && r.review_state !== "reviewed").length;
+  return rows.filter(pending).length;
 }
 
 /** "Final", or "Draft (2 items awaiting review)". */
@@ -36,7 +41,7 @@ export function reportStatus(run: RunDetail, rows: FindingRow[]): string {
 
 export function reviewLabel(row: FindingRow): string {
   if (row.review_state === "reviewed") return "Reviewed";
-  if (row.status === "needs_review") return "Awaiting review";
+  if (pending(row)) return "Awaiting review";
   return "—";
 }
 

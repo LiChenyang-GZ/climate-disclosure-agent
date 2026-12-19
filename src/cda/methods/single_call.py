@@ -7,9 +7,9 @@ from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
-from cda.agent.finding import SubmitFinding
+from cda.agent.finding import SubmitFinding, SubmitQuestions, submission_tool
 from cda.agent.state import WorkerResult, WorkerState
-from cda.agent.worker_graph import WorkerDeps, _decide, _finish
+from cda.agent.worker_graph import WorkerDeps, _decide, _finish, finish_questions
 from cda.checks.models import Check
 from cda.llm.calls import record_call
 from cda.llm.client import parse_tool_call
@@ -20,7 +20,6 @@ from cda.llm.types import (
     Message,
     ToolArgsError,
     ToolCall,
-    ToolSpec,
 )
 from cda.tools.context import ToolContext
 from cda.verify.evidence import verify_evidence
@@ -54,7 +53,7 @@ async def run_single_call(
         assert state.result is not None
         return state.result
 
-    tools = [ToolSpec("submit_finding", "Submit the finding for this check.", SubmitFinding)]
+    tools = [submission_tool(check)]
     price = deps.models[deps.model_key]
     estimate = max_cost_usd(
         price,
@@ -98,6 +97,13 @@ async def run_single_call(
         deps.conn, run_id=deps.run_id, check_id=check.id, step=1, response=response, cost=state.cost
     )
     calls = response.message.tool_calls
+    state.truncated = response.finish_reason in {"max_output_tokens", "length", "incomplete"}
+    if state.truncated and (
+        tools[0].args_model is not SubmitQuestions
+        or len(calls) != 1
+        or calls[0].name != "submit_finding"
+    ):
+        return finish("needs_review", "output_truncated")
     if len(calls) != 1 or calls[0].name != "submit_finding":
         names = ", ".join(c.name[:100] for c in calls) or "none"
         state.error_detail = f"Expected one submit_finding call, got: {names}"
@@ -108,12 +114,25 @@ async def run_single_call(
         call, bad_aliases = _translate_aliases(call, aliases)
     try:
         parsed = parse_tool_call(call, tools)
-        assert isinstance(parsed, SubmitFinding)
-        parsed.drop_uncited_facts()
-        parsed.check_rules(check)
+        if isinstance(parsed, SubmitFinding):
+            parsed.drop_uncited_facts()
+            parsed.check_rules(check)
     except (ToolArgsError, ValueError) as exc:
+        if state.truncated:
+            return finish("needs_review", "output_truncated")
         state.error_detail = f"submit_finding rejected: {exc}"[:1000]
         return finish("error", "invalid_output")
+    if isinstance(parsed, SubmitQuestions):
+        state.questions = parsed
+        return await finish_questions(
+            state,
+            deps,
+            check,
+            verifier=verifier,
+            context_ids=context_ids,
+            search_complete=search_complete,
+        )
+    assert isinstance(parsed, SubmitFinding)
     state.submission = parsed
     state.evidence = await verifier(
         deps.conn,
@@ -165,7 +184,8 @@ def _translate_aliases(call: ToolCall, aliases: dict[str, UUID]) -> tuple[ToolCa
         alias = entry["unit_id"]
         mapped = aliases.get(alias) if isinstance(alias, str) else None
         if mapped is None:
-            entry["unit_id"] = str(UUID(int=0))
+            # D99 rejects the link by citation ID. Only D94 needs a parseable placeholder.
+            entry["unit_id"] = "" if "objects" in args else str(UUID(int=0))
             bad.add(index)
         else:
             entry["unit_id"] = str(mapped)

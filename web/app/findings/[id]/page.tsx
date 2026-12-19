@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { Fragment, useEffect } from "react";
 
 import { useUser } from "@/components/user-context";
 import type { FindingDetail } from "@/lib/api";
@@ -43,6 +43,22 @@ export default function FindingPage() {
       <h1 className="text-2xl font-semibold">
         {f.check_id} · {findingLabel(f.status)}
       </h1>
+      {f.review_reasons?.length ? (
+        <section className="rounded border border-amber-200 bg-amber-50 p-4">
+          <h2 className="font-semibold">Review reasons</h2>
+          <ul className="list-disc pl-5 wrap-anywhere">
+            {f.review_reasons.map((reason) => <li key={reason}>{reason}</li>)}
+          </ul>
+        </section>
+      ) : null}
+      {f.missing_aspects?.length ? (
+        <section>
+          <h2 className="font-semibold">Missing information</h2>
+          <ul className="list-disc pl-5 wrap-anywhere">
+            {f.missing_aspects.map((item, i) => <li key={i}>{item}</li>)}
+          </ul>
+        </section>
+      ) : null}
       {f.elements?.length ? (
         <div className="overflow-x-auto rounded border border-slate-200">
           <table className="w-full text-left text-sm">
@@ -56,29 +72,44 @@ export default function FindingPage() {
             </thead>
             {f.elements.map((element) => (
               <tbody key={element.id} className="border-t border-slate-200">
-                <tr className="align-top">
-                  <th scope="rowgroup" className="p-3">{element.id}</th>
-                  <td className="p-3">{element.required ? "Required" : "Optional"}</td>
-                  <td className="min-w-60 p-3">{element.text}</td>
-                  <td className="p-3 font-medium">{ELEMENT_ANSWER[element.answer]}</td>
-                  <td className="p-3 wrap-anywhere">{element.relief_id ?? "—"}</td>
-                  <td className="p-3 wrap-anywhere">{element.note ?? "—"}</td>
-                </tr>
-                {element.evidence.map((card) => (
-                  <tr key={card.id}>
-                    <td colSpan={6} className="px-4 pb-4">
-                      <blockquote className="border-l-2 border-slate-300 pl-3 wrap-anywhere">
-                        <p>{card.quote}</p>
-                        <footer className="mt-1 text-xs text-slate-600">
-                          {card.filename} · p. {card.pdf_page}
-                          {card.verified === false && " · Unverified quote"}
-                          <a className="ml-3 underline" href={`/api${card.link}`} target="_blank" rel="noopener noreferrer">
-                            Open PDF
-                          </a>
-                        </footer>
-                      </blockquote>
-                    </td>
-                  </tr>
+                {("questions" in element ? element.questions : [element]).map((answer, i) => (
+                  <Fragment key={"question_key" in answer ? JSON.stringify([answer.question_key, answer.object_id]) : element.id}>
+                    <tr className="align-top">
+                      {i === 0 ? (
+                        <>
+                          <th scope="rowgroup" className="p-3">{element.id}</th>
+                          <td className="p-3">{element.required ? "Required" : "Optional"}</td>
+                        </>
+                      ) : <td colSpan={2} />}
+                      <td className="min-w-60 p-3 wrap-anywhere">
+                        {"question_key" in answer && (
+                          <div className="mb-1 text-xs text-slate-600">
+                            {answer.question_key} · {answer.object_id}
+                          </div>
+                        )}
+                        {answer.text}
+                      </td>
+                      <td className="p-3 font-medium">{ELEMENT_ANSWER[answer.answer]}</td>
+                      <td className="p-3 wrap-anywhere">{answer.relief_id ?? "—"}</td>
+                      <td className="p-3 wrap-anywhere">{answer.note ?? "—"}</td>
+                    </tr>
+                    {answer.evidence.map((card) => (
+                      <tr key={card.id}>
+                        <td colSpan={6} className="px-4 pb-4">
+                          <blockquote className="border-l-2 border-slate-300 pl-3 wrap-anywhere">
+                            <p>{card.quote}</p>
+                            <footer className="mt-1 text-xs text-slate-600">
+                              {card.filename} · p. {card.pdf_page}
+                              {card.verified === false && " · Unverified quote"}
+                              <a className="ml-3 underline" href={`/api${card.link}`} target="_blank" rel="noopener noreferrer">
+                                Open PDF
+                              </a>
+                            </footer>
+                          </blockquote>
+                        </td>
+                      </tr>
+                    ))}
+                  </Fragment>
                 ))}
               </tbody>
             ))}

@@ -116,6 +116,29 @@ async def test_final_export_has_disclaimer_but_no_notice(api):
     assert all(row[0] != "notice" for row in rows)
 
 
+async def test_legacy_element_without_snapshot_is_never_relabelled(api):
+    from sqlalchemy import select
+
+    from cda.db.models import CheckSet, FindingElement
+
+    rid = (await run(api))["id"]
+    fid = await finding(api, rid)
+    async with api[1].begin() as conn:
+        rules = await conn.scalar(select(CheckSet.snapshot))
+        assert rules["version"] and rules["checks"]
+        await conn.execute(update(CheckSet).values(snapshot=None))
+        await conn.execute(
+            insert(FindingElement).values(
+                finding_id=fid, element_id="G1.1", required=True, answer="present"
+            )
+        )
+    detail = (await api[0].get(f"/findings/{fid}")).json()
+    assert detail["elements"][0]["text"] == "G1.1"
+    assert detail["elements"][0]["answer"] == "present"
+    rows = (await api[0].get(f"/runs/{rid}/findings")).json()
+    assert rows[0]["title"] == "G1" and not rows[0]["source"]
+
+
 async def test_element_detail_rows_and_exports(api):
     from sqlalchemy import select
 

@@ -79,6 +79,23 @@ async def fact(
         )
 
 
+@pytest.mark.parametrize("other", ["emissions_target", "safeguard_baseline"])
+async def test_question_run_preserves_other_facility_baseline(run_env, other):
+    fid, climate, annual = await setup(run_env, "M3", "needs_review")
+    async with run_env[0].begin() as conn:
+        await conn.execute(
+            update(Finding)
+            .where(Finding.id == fid)
+            .values(raw_answers=[], review_reasons=["missing_answer:M3.1/main/B"])
+        )
+    await fact(run_env, fid, annual, name="safeguard_baseline", scope="Plant B")
+    await fact(run_env, fid, climate, name=other, scope="Plant A")
+    for _ in range(2):
+        _, rows, finding = await compare(run_env)
+        assert any(r.type == "T4" for r in rows)
+        assert finding.review_reasons == ["missing_answer:M3.1/main/B", "regulatory_target_missing"]
+
+
 async def compare(env):
     async with env[0].begin() as c:
         ids = await compare_run(c, env[1])

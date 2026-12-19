@@ -187,16 +187,25 @@ export interface EvidenceCard {
   link: string;
 }
 
-export interface FindingElement {
-  id: string;
-  required: boolean;
+interface AnswerDetail {
   text: string;
-  precondition: string | null;
   answer: ElementAnswer;
   relief_id: string | null;
   note: string | null;
   evidence: EvidenceCard[];
 }
+
+interface QuestionDetail extends AnswerDetail {
+  question_key: string;
+  object_id: string;
+}
+
+export type FindingElement = {
+  id: string;
+  required: boolean;
+  text: string;
+  precondition: string | null;
+} & (AnswerDetail | { questions: QuestionDetail[] });
 
 export interface FindingDetail {
   id: string;
@@ -204,6 +213,8 @@ export interface FindingDetail {
   check_id: string;
   status: FindingStatus;
   elements: FindingElement[];
+  review_reasons?: string[];
+  missing_aspects?: string[];
   evidence: EvidenceCard[];
 }
 
@@ -214,6 +225,7 @@ export interface FindingRow {
   /** May hold a status this UI does not know yet; label it with `findingLabel`. */
   status: FindingStatus;
   needs_review_reason: string | null;
+  review_reasons?: string[];
   /** U4 report columns. */
   source?: string;
   proposed_status?: FindingStatus | null;

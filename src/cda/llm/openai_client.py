@@ -147,7 +147,7 @@ class OpenAIClient:
         details = usage.input_tokens_details if usage else None
         return LLMResponse(
             message=Message("assistant", content or None, calls),
-            finish_reason="tool_calls" if calls else finish_reason,
+            finish_reason="tool_calls" if calls and finish_reason == "completed" else finish_reason,
             usage=Usage(
                 usage.input_tokens if usage else 0,
                 usage.output_tokens if usage else 0,

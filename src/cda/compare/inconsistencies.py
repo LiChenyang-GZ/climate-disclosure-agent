@@ -9,6 +9,7 @@ from uuid import UUID, uuid5
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from cda.agent.store import pin_rules, run_rules
 from cda.checks.loader import default_check_set
 from cda.compare.facts import load_evidence, load_facts
 from cda.compare.normalise import normalise_scope, normalise_unit, reporting_period
@@ -59,7 +60,13 @@ def side(fact: dict[str, Any]) -> dict[str, Any]:
 
 
 async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
-    checks = default_check_set()
+    checks = await run_rules(conn, run_id)
+    if checks is None:
+        current = default_check_set()
+        version = await conn.scalar(select(Run.check_set_version).where(Run.id == run_id))
+        if version != current.version or not await pin_rules(conn, current):
+            raise ValueError("check_set_changed")
+        checks = current
     facts = await load_facts(conn, run_id)
     findings = {
         r["id"]: dict(r)
@@ -81,6 +88,7 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
     await conn.execute(delete(Inconsistency).where(Inconsistency.run_id == run_id))
     rows: list[dict[str, Any]] = []
     changes: dict[UUID, tuple[str, str | None, str]] = {}
+    pending: dict[UUID, list[str]] = {}
 
     def flag(
         kind: str,
@@ -110,6 +118,10 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
         old = findings[fid]["status"]
         if old in {"error", "not_checked"}:
             return
+        if reason and findings[fid]["raw_answers"] is not None:
+            reasons = pending.setdefault(fid, list(findings[fid]["review_reasons"]))
+            if reason not in reasons:
+                reasons.append(reason)
         if old == "inconsistent" and status != "inconsistent" and kind != "T2":
             return
         if fid in changes and changes[fid][0] == "inconsistent":
@@ -211,17 +223,31 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
         and f["name"] in {"safeguard_baseline", "emissions_target"}
         for f in m3
     )
-    if not targets:
-        for a in m3:
-            if a["part_kind"] == "annual" and a["name"] == "safeguard_baseline":
-                flag(
-                    "T4",
-                    a,
-                    None,
-                    "Regulatory baseline missing from sustainability targets",
-                    a["finding_id"],
-                )
-                request(a["finding_id"], "needs_review", "regulatory_target_missing", "T4")
+    for a in m3:
+        if a["part_kind"] != "annual" or a["name"] != "safeguard_baseline":
+            continue
+        # D94 accepted any target. Question-level runs need the same facility and year.
+        matched = targets
+        if findings[a["finding_id"]]["raw_answers"] is not None:
+            scope = normalise_scope(a["scope"])
+            matched = any(
+                f["part_kind"] == "sustainability"
+                and f["name"] == "safeguard_baseline"
+                and scope is not None
+                and normalise_scope(f["scope"]) == scope
+                and a["year"] is not None
+                and f["year"] == a["year"]
+                for f in m3
+            )
+        if not matched:
+            flag(
+                "T4",
+                a,
+                None,
+                "Regulatory baseline missing from sustainability targets",
+                a["finding_id"],
+            )
+            request(a["finding_id"], "needs_review", "regulatory_target_missing", "T4")
 
     names = (
         await conn.execute(
@@ -261,6 +287,17 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
     )
     for row in rows:
         await conn.execute(insert(Inconsistency).values(**row))
+    for fid, reasons in pending.items():
+        if reasons != findings[fid]["review_reasons"]:
+            await conn.execute(
+                update(Finding)
+                .where(Finding.id == fid)
+                .values(
+                    review_reasons=reasons,
+                    version=Finding.version + (0 if fid in changes else 1),
+                    updated_at=func.now(),
+                )
+            )
     for fid, (status, reason, kind) in sorted(
         changes.items(), key=lambda item: findings[item[0]]["check_id"]
     ):
