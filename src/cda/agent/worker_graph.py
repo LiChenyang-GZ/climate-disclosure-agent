@@ -19,7 +19,7 @@ from cda.agent.hooks import EventSink, noop_sink
 from cda.agent.nosevidence import accept
 from cda.agent.prompts import render
 from cda.agent.state import ElementResult, WorkerResult, WorkerState
-from cda.checks.assessment import Inventory, assess
+from cda.checks.assessment import Inventory, Key, assess
 from cda.checks.models import Check, CheckSet, element_status, normalise_query
 from cda.indexing.embed import Embedder
 from cda.llm.calls import record_call
@@ -35,7 +35,7 @@ from cda.llm.types import (
 )
 from cda.tools.context import ToolContext
 from cda.tools.registry import run_tool, tools_for
-from cda.verify.evidence import EvidenceCheck, verify_evidence
+from cda.verify.evidence import EvidenceCheck, EvidenceItem, verify_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +57,7 @@ class WorkerDeps:
     lc_pack: Any = None
     # Independent, post-submission coverage. Never put these objects in a prompt.
     inventories: dict[str, Inventory] | None = None
+    inventory_bases: dict[tuple[str, str], EvidenceCheck] | None = None
     step_cap: int = 20  # D15
     token_cap: int = 300_000  # D79
     max_output_tokens: int = 2000
@@ -136,8 +137,16 @@ async def finish_questions(
 ) -> WorkerResult:
     """One post-submission boundary for A/C and B/LC. Only verified links reach assess."""
     submission = s.questions
-    assert submission is not None
+    assert submission is not None and s.call is not None
     items = submission.citations()
+    model_refs = set(items)
+    # An inventory source belongs to its group, independent of model numbering.
+    # Recheck the passage under the same pack, user and context as other citations.
+    for group, inventory in (deps.inventories or {}).items():
+        if inventory.complete and not inventory.objects and inventory.none_basis:
+            basis = (deps.inventory_bases or {}).get((group, inventory.none_basis))
+            if basis and basis.ok:
+                items[f"inventory:{group}"] = EvidenceItem(basis.unit_id, basis.quote, "supports")
     if context_ids is not None:
         items = {k: v for k, v in items.items() if str(v.unit_id) in context_ids}
     checks = await verifier(
@@ -147,13 +156,21 @@ async def finish_questions(
         items=list(items.values()),
         timeout_s=deps.tool_timeout_s,
     )
-    verified = {
+    visible = {
         ref: e
         for ref, e in zip(items, checks, strict=True)
-        if e.ok
+        if e.document_id is not None
         and e.document_id not in deps.excluded_documents
+        and e.reason != "unit_not_found"
         and not (context_ids is not None and e.spans_next)
     }
+    verified = {ref: e for ref, e in visible.items() if e.ok}
+    rejected: dict[Key, dict[str, EvidenceCheck]] = {}
+    for key, answer in submission.keyed_answers():
+        for number in answer.refs:
+            ref = str(number)
+            if ref in visible and ref not in verified:
+                rejected.setdefault(key, {})[ref] = visible[ref]
     reasons = []
     if s.truncated:
         reasons.append("output_truncated")
@@ -177,12 +194,17 @@ async def finish_questions(
             [verified[ref] for ref in a.evidence],
             k.question,
             k.object_id,
+            rejected_evidence=list(rejected.get(k, {}).values()),
         )
         for k, a in result.answers.items()
     ]
     linked = {ref for a in result.answers.values() for ref in a.evidence}
-    top = [e for ref, e in verified.items() if ref not in linked or e.role != "supports"]
-    units = {e.unit_id for e in verified.values()}
+    top = [
+        e
+        for ref, e in verified.items()
+        if ref in model_refs and (ref not in linked or e.role != "supports")
+    ]
+    units = {e.unit_id for ref, e in verified.items() if ref in model_refs}
     names = {spec.name for spec in check.facts}
     pending = list(result.review_reasons)
     s.result = WorkerResult(
@@ -198,7 +220,7 @@ async def finish_questions(
         evidence=top,
         elements=elements,
         facts=[f for f in submission.facts if f.name in names and UUID(f.unit_id) in units],
-        raw_answers=[g.model_dump(mode="json") for g in submission.objects],
+        raw_answers=json.loads(s.call.arguments),
         steps=s.step,
         tokens_in=s.tokens_in,
         tokens_out=s.tokens_out,
@@ -346,10 +368,13 @@ def build_graph(
             cost=actual,
         )
         s.history.append(response.message)
-        s.truncated = response.finish_reason in {"max_output_tokens", "length", "incomplete"}
+        s.truncated = tools[-1].args_model is SubmitQuestions and response.finish_reason in {
+            "max_output_tokens",
+            "length",
+            "incomplete",
+        }
         if s.truncated and (
-            tools[-1].args_model is not SubmitQuestions
-            or len(response.message.tool_calls) != 1
+            len(response.message.tool_calls) != 1
             or response.message.tool_calls[0].name != "submit_finding"
         ):
             _finish(s, check, "needs_review", "output_truncated")

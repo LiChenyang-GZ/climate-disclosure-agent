@@ -23,7 +23,7 @@ from cda.checks.loader import load_check_set
 from cda.checks.models import CheckSet
 from cda.db.models import CheckSet as StoredRules
 from cda.db.models import Finding
-from cda.llm.fake import DemoFakeLLM, FakeLLM
+from cda.llm.fake import DemoFakeLLM, FakeLLM, FakeTurn
 from cda.llm.types import Message
 from cda.methods.long_context import LongContextPack, run_long_context
 from cda.methods.scan import run_prompt_sha256
@@ -164,7 +164,7 @@ async def test_insufficient_search_keeps_raw_answer(harness):
     result = await run(harness, mixed(), complete=False)
     assert result.status == "needs_review" and not result.missing_aspects
     assert "insufficient_search:G1.4/frequency/single" in result.review_reasons
-    assert result.raw_answers[0]["answers"][4]["answer"] == "absent"
+    assert result.raw_answers["objects"][0]["answers"][4]["answer"] == "absent"
 
 
 @pytest.mark.parametrize(
@@ -201,7 +201,7 @@ async def test_bad_reference_is_local(harness, case):
     assert result.elements[4].answer == "unclear"
     assert result.elements[3].answer == "present" and result.elements[3].evidence[0].ok
     assert result.elements[4].evidence and all(e.ok for e in result.elements[4].evidence)
-    assert result.raw_answers[0]["answers"][4]["answer"] == "present"
+    assert result.raw_answers["objects"][0]["answers"][4]["answer"] == "present"
 
 
 @pytest.mark.parametrize("case", ["unknown", "duplicate", "omitted"])
@@ -216,6 +216,28 @@ async def test_invalid_answer_does_not_erase_other_answers(harness, case):
     result = await run(harness, data)
     assert result.status == "needs_review" and not result.missing_aspects
     assert result.elements[1].answer == "present"
+
+
+async def test_legacy_agent_truncated_search_keeps_running(harness):
+    deps, llm, check, cs = harness(
+        [turn("keyword_search", {"query": "risk"}, finish_reason="max_output_tokens"), turn()]
+    )
+    result = await run_worker(deps, check, cs)
+    assert result.status == "evidence_found" and len(llm.requests) == 2
+
+
+async def test_legacy_single_call_truncated_text_is_invalid(harness):
+    deps, _, check, _ = harness([FakeTurn(content="partial", finish_reason="max_output_tokens")])
+    result = await run_single_call(
+        deps,
+        check,
+        [],
+        context_ids={UID},
+        search_complete=True,
+        verifier=AsyncMock(),
+        recorder=AsyncMock(),
+    )
+    assert (result.status, result.needs_review_reason) == ("error", "invalid_output")
 
 
 @pytest.mark.parametrize("payload", [None, "{"])
@@ -287,6 +309,42 @@ async def test_lc_unseen_parts_cannot_establish_absence(harness, monkeypatch, sc
     assert result.elements[1].answer == "present"
 
 
+async def test_model_citation_number_cannot_certify_empty_inventory(harness):
+    data = submission("M3")
+    data["objects"] = []
+    result = await single(harness, data, "M3", inventories={"targets": Inventory((), True, "7")})
+    assert result.status == "needs_review"
+    assert all(e.answer == "unclear" and not e.evidence for e in result.elements)
+
+
+@pytest.mark.parametrize("valid", [True, False])
+async def test_empty_inventory_requires_independent_evidence(harness, valid):
+    data = submission("M3")
+    data.update(objects=[], evidence=[])
+    basis = EvidenceCheck(
+        UUID(UID),
+        "No voluntary or mandatory targets.",
+        "supports",
+        valid,
+        "ok" if valid else "quote_not_found",
+        False,
+        1,
+        uuid4(),
+    )
+    result = await single(
+        harness,
+        data,
+        "M3",
+        inventories={"targets": Inventory((), True, "roster")},
+        inventory_bases={("targets", "roster"): basis},
+    )
+    if valid:
+        assert result.status == "not_applicable"
+        assert all(e.evidence[0].quote == basis.quote for e in result.elements)
+    else:
+        assert result.status == "needs_review"
+
+
 async def test_invalid_empty_inventory_basis_does_not_skip_targets(harness):
     data = submission("M3")
     data["objects"] = []
@@ -354,6 +412,55 @@ async def test_model_cannot_certify_inventory(harness):
 
 
 @pytest.mark.db
+async def test_failed_citation_stays_local_and_auditable(run_env, monkeypatch):
+    engine, rid, deps, _, user = run_env
+    actor = {"id": user}
+    cs = catalogue()
+    monkeypatch.setattr("cda.agent.run_graph.load_check_set", lambda: cs)
+    async with engine.begin() as conn:
+        await conn.execute(
+            StoredRules.__table__.insert().values(version=cs.version, yaml_sha256=cs.sha256)
+        )
+    await change(
+        run_env,
+        method="LC",
+        check_set_version=cs.version,
+        check_ids=["G1"],
+        prompt_sha256=run_prompt_sha256("LC", cs),
+    )
+    data = submission(uid="u1")
+    data["evidence"].extend(
+        [
+            dict(data["evidence"][0], id=3, quote="fabricated words"),
+            dict(data["evidence"][0], id=4, unit_id="u999", quote="outside context"),
+        ]
+    )
+    answers(data)[4]["refs"] = [7, 3, 4]
+    deps.llm = FakeLLM([turn(args=data)], deps.models)
+    assert await execute(run_env) == "waiting_review"
+    run = dict(await row(run_env))
+    async with engine.connect() as conn:
+        (summary,) = await finding_rows(conn, actor, rid)
+        detail = await finding_detail(conn, actor, summary["id"])
+        method, frequency = detail["elements"][3]["questions"]
+        assert frequency["answer"] == "unclear" and method["answer"] == "present"
+        assert {e["quote"]: e["verified"] for e in frequency["evidence"]} == {
+            "climate risk": True,
+            "fabricated words": False,
+        }
+        assert all(e["verified"] for e in method["evidence"] + detail["evidence"])
+        assert summary["evidence_count"] == len(detail["evidence"])
+        assert (
+            await conn.scalar(select(Finding.raw_answers).where(Finding.id == summary["id"]))
+        ) == data
+        assert "raw_answers" not in detail and "raw_answers" not in summary
+        for fmt in ("md", "csv", "json"):
+            report = bytes((await export_response(conn, actor, run, fmt)).body).decode()
+            assert "outside context" not in report and "fabricated words" in report
+            assert ("Unverified quote" if fmt == "md" else "false") in report
+
+
+@pytest.mark.db
 async def test_question_run_review_exports_and_replay(run_env, monkeypatch):
     engine, rid, deps, llm, user = run_env
     actor = {"id": user, "handle": "runner", "role": "lead"}
@@ -382,9 +489,8 @@ async def test_question_run_review_exports_and_replay(run_env, monkeypatch):
         fid = summary["id"]
         detail = await finding_detail(conn, actor, fid)
         assert "raw_answers" not in detail and "raw_answers" not in summary
-        assert (await conn.scalar(select(Finding.raw_answers).where(Finding.id == fid)))[0][
-            "answers"
-        ][2]["answer"] == "unclear"
+        original = await conn.scalar(select(Finding.raw_answers).where(Finding.id == fid))
+        assert original["objects"][0]["answers"][2]["answer"] == "unclear"
         group = detail["elements"][3]
         assert "answer" not in group
         method, frequency = group["questions"]

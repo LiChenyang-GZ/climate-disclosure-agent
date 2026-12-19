@@ -2,10 +2,12 @@
 
 from uuid import UUID, uuid4
 
+from pydantic import ValidationError
 from sqlalchemy import insert, select, update
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cda.agent.state import WorkerResult
+from cda.checks.loader import default_check_set
 from cda.checks.models import CheckSet
 from cda.db.models import CheckSet as StoredRules
 from cda.db.models import Evidence, Fact, Finding, FindingElement, Run
@@ -37,9 +39,15 @@ async def run_rules(conn: AsyncConnection, run_id: UUID) -> CheckSet | None:
         .mappings()
         .one()
     )
+    # Pre-migration runs pinned the source bytes. Recover only an exact match,
+    # without creating or replacing a snapshot during a read-only request.
     if row.snapshot is None:
-        return None
-    checks = CheckSet.model_validate(row.snapshot)
+        checks = default_check_set()
+    else:
+        try:
+            checks = CheckSet.model_validate(row.snapshot)
+        except ValidationError:
+            return None
     if checks.version != row.version or checks.sha256 != row.yaml_sha256:
         return None
     return checks
@@ -90,7 +98,9 @@ async def store_finding(conn: AsyncConnection, run_id: UUID, result: WorkerResul
                 ],
             )
         quotes = [(None, None, e) for e in result.evidence] + [
-            (answer_id, element.id, e) for answer_id, element in answers for e in element.evidence
+            (answer_id, element.id, e)
+            for answer_id, element in answers
+            for e in (*element.evidence, *element.rejected_evidence)
         ]
         rows = [
             {

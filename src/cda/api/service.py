@@ -620,7 +620,10 @@ async def finding_rows(
     evidence_count = (
         select(func.count())
         .select_from(Evidence)
-        .where(Evidence.finding_id == Finding.id)
+        .where(
+            Evidence.finding_id == Finding.id,
+            Finding.raw_answers.is_(None) | Evidence.verified,
+        )
         .correlate(Finding)
         .scalar_subquery()
     )
@@ -825,6 +828,9 @@ async def finding_detail(conn: AsyncConnection, actor: dict[str, Any], fid: UUID
                 group["questions"].sort(
                     key=lambda item: order.get(item["question_key"], len(order))
                 )
+    if stored and stored[0]["question_format"]:
+        # Rejected quotations remain visible only under the question that cited them.
+        cards = [card for card in cards if card["verified"]]
     facts = (
         (
             await conn.execute(

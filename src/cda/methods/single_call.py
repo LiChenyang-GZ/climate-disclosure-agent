@@ -97,12 +97,12 @@ async def run_single_call(
         deps.conn, run_id=deps.run_id, check_id=check.id, step=1, response=response, cost=state.cost
     )
     calls = response.message.tool_calls
-    state.truncated = response.finish_reason in {"max_output_tokens", "length", "incomplete"}
-    if state.truncated and (
-        tools[0].args_model is not SubmitQuestions
-        or len(calls) != 1
-        or calls[0].name != "submit_finding"
-    ):
+    state.truncated = tools[0].args_model is SubmitQuestions and response.finish_reason in {
+        "max_output_tokens",
+        "length",
+        "incomplete",
+    }
+    if state.truncated and (len(calls) != 1 or calls[0].name != "submit_finding"):
         return finish("needs_review", "output_truncated")
     if len(calls) != 1 or calls[0].name != "submit_finding":
         names = ", ".join(c.name[:100] for c in calls) or "none"
@@ -123,6 +123,7 @@ async def run_single_call(
         state.error_detail = f"submit_finding rejected: {exc}"[:1000]
         return finish("error", "invalid_output")
     if isinstance(parsed, SubmitQuestions):
+        state.call = calls[0]  # Retain the submitted LC aliases before translation.
         state.questions = parsed
         return await finish_questions(
             state,

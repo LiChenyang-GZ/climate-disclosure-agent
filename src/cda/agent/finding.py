@@ -1,5 +1,6 @@
 """Strict submission schema and check-specific rules."""
 
+from collections.abc import Iterator
 from typing import Literal
 from uuid import UUID
 
@@ -141,12 +142,13 @@ class SubmitQuestions(Args):
         A model can add a lead but cannot certify completeness or an empty roster.
         Infer group membership only where there is one possible dynamic group.
         """
-        result = {
-            group: inv
-            if not inv.none_basis or inv.none_basis in verified
-            else Inventory(inv.objects)
-            for group, inv in (known or {}).items()
-        }
+        result = dict(known or {})
+        for group, inv in result.items():
+            if inv.none_basis:
+                ref = f"inventory:{group}"
+                result[group] = (
+                    Inventory((), True, ref) if ref in verified else Inventory(inv.objects)
+                )
         groups = {q.per for e in check.elements for q in e.questions or () if q.per}
         if len(groups) == 1:
             group = next(iter(groups))
@@ -160,18 +162,21 @@ class SubmitQuestions(Args):
                 result[group] = Inventory(tuple(sorted(named.union(inventory.objects))))
         return result
 
-    def answers(self, verified: dict[str, EvidenceCheck]) -> list[Answer]:
-        rows = []
+    def keyed_answers(self) -> Iterator[tuple[Key, QuestionAnswer]]:
         for group in self.objects:
             for a in group.answers:
-                key = Key(a.id, a.question, group.object_id)
-                requested = {str(ref) for ref in a.refs}
-                refs = tuple(sorted(requested.intersection(verified)))
-                if len(a.refs) > 5 or len(refs) != len(requested):
-                    reason = "citation_limit" if len(a.refs) > 5 else "quote_verification_failed"
-                    rows.append(Answer(key, "unclear", refs, reason))
-                else:
-                    rows.append(Answer(key, a.answer, refs, a.note, a.relief_id))
+                yield Key(a.id, a.question, group.object_id), a
+
+    def answers(self, verified: dict[str, EvidenceCheck]) -> list[Answer]:
+        rows = []
+        for key, a in self.keyed_answers():
+            requested = {str(ref) for ref in a.refs}
+            refs = tuple(sorted(requested.intersection(verified)))
+            if len(a.refs) > 5 or len(refs) != len(requested):
+                reason = "citation_limit" if len(a.refs) > 5 else "quote_verification_failed"
+                rows.append(Answer(key, "unclear", refs, reason))
+            else:
+                rows.append(Answer(key, a.answer, refs, a.note, a.relief_id))
         return rows
 
 

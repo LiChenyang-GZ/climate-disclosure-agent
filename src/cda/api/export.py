@@ -179,6 +179,8 @@ async def export_response(
                             if item[field]:
                                 description += " · " + markdown(item[field])
                         for card in item["evidence"]:
+                            if not card["verified"]:
+                                description += " · Unverified quote"
                             description += (
                                 f" · {markdown(card['filename'])} p.{card['pdf_page']} "
                                 f"“{markdown(card['quote'])}”"

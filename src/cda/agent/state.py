@@ -22,6 +22,7 @@ class ElementResult:
     evidence: list[EvidenceCheck]
     question_key: str = "main"
     object_id: str = "single"
+    rejected_evidence: list[EvidenceCheck] = field(default_factory=list)
 
 
 @dataclass
@@ -43,7 +44,7 @@ class WorkerResult:
     proposed_status: str | None = None
     elements: list[ElementResult] = field(default_factory=list)
     review_reasons: list[str] = field(default_factory=list)
-    raw_answers: list[dict[str, Any]] | None = None
+    raw_answers: dict[str, Any] | None = None
 
 
 @dataclass

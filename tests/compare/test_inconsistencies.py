@@ -86,7 +86,7 @@ async def test_question_run_preserves_other_facility_baseline(run_env, other):
         await conn.execute(
             update(Finding)
             .where(Finding.id == fid)
-            .values(raw_answers=[], review_reasons=["missing_answer:M3.1/main/B"])
+            .values(raw_answers={"objects": []}, review_reasons=["missing_answer:M3.1/main/B"])
         )
     await fact(run_env, fid, annual, name="safeguard_baseline", scope="Plant B")
     await fact(run_env, fid, climate, name=other, scope="Plant A")
@@ -94,6 +94,36 @@ async def test_question_run_preserves_other_facility_baseline(run_env, other):
         _, rows, finding = await compare(run_env)
         assert any(r.type == "T4" for r in rows)
         assert finding.review_reasons == ["missing_answer:M3.1/main/B", "regulatory_target_missing"]
+
+
+async def test_same_t3_status_with_new_t4_reason_invalidates_old_review(run_env):
+    from cda.api.errors import APIError
+    from cda.api.routes.findings import ReviewInput, review
+
+    fid, climate, annual = await setup(run_env, "M3", "inconsistent")
+    async with run_env[0].begin() as conn:
+        await conn.execute(
+            update(Finding).where(Finding.id == fid).values(raw_answers={"objects": []})
+        )
+    await fact(run_env, fid, climate, name="emissions_target", value=100, scope="Facility A")
+    await fact(run_env, fid, annual, name="emissions_target", value=200, scope="Facility A")
+    await fact(run_env, fid, annual, name="safeguard_baseline", scope="Facility B")
+    for _ in range(2):
+        _, rows, finding = await compare(run_env)
+        assert {r.type for r in rows} == {"T3", "T4"}
+        assert finding.status == "inconsistent" and finding.review_reasons == [
+            "regulatory_target_missing"
+        ]
+        assert finding.version == 2
+    async with run_env[0].begin() as conn:
+        with pytest.raises(APIError) as exc:
+            await review(
+                fid,
+                ReviewInput(decision="accept", version=1, note="Reviewed"),
+                conn,
+                {"id": run_env[4], "handle": "runner", "role": "lead"},
+            )
+        assert exc.value.status == 409 and exc.value.code == "stale_version"
 
 
 async def compare(env):

@@ -287,34 +287,27 @@ async def compare_run(conn: AsyncConnection, run_id: UUID) -> list[UUID]:
     )
     for row in rows:
         await conn.execute(insert(Inconsistency).values(**row))
-    for fid, reasons in pending.items():
-        if reasons != findings[fid]["review_reasons"]:
-            await conn.execute(
-                update(Finding)
-                .where(Finding.id == fid)
-                .values(
-                    review_reasons=reasons,
-                    version=Finding.version + (0 if fid in changes else 1),
-                    updated_at=func.now(),
-                )
-            )
-    for fid, (status, reason, kind) in sorted(
-        changes.items(), key=lambda item: findings[item[0]]["check_id"]
-    ):
-        old = findings[fid]["status"]
-        if old == status:
+    # A new reason invalidates a stale review even if a T3 finding stays inconsistent.
+    for fid in sorted(changes.keys() | pending.keys(), key=lambda k: findings[k]["check_id"]):
+        finding = findings[fid]
+        old = finding["status"]
+        status, reason, kind = changes.get(fid, (old, None, None))
+        reasons = pending.get(fid, finding["review_reasons"])
+        if old == status and reasons == finding["review_reasons"]:
             continue
         values: dict[str, Any] = {
-            "status": status,
-            "needs_review_reason": reason,
+            "review_reasons": reasons,
             "version": Finding.version + 1,
             "updated_at": func.now(),
         }
-        # D88: keep the model's status when code moves it to needs review; `request`
-        # only allows that from a status the model can submit.
-        if status == "needs_review" and findings[fid].get("proposed_status") is None:
-            values["proposed_status"] = old
+        if old != status:
+            values.update(status=status, needs_review_reason=reason)
+            # D88: preserve the model's proposal when compare sends it to review.
+            if status == "needs_review" and finding.get("proposed_status") is None:
+                values["proposed_status"] = old
         await conn.execute(update(Finding).where(Finding.id == fid).values(**values))
+        if old == status:
+            continue
         await conn.execute(
             insert(AuditLog).values(
                 actor="system",

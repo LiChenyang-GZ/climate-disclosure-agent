@@ -116,9 +116,31 @@ async def test_final_export_has_disclaimer_but_no_notice(api):
     assert all(row[0] != "notice" for row in rows)
 
 
-async def test_legacy_element_without_snapshot_is_never_relabelled(api):
+async def test_exact_legacy_file_is_available_for_immediate_review(api):
+    from cda.db.models import CheckSet
+
+    rid = (await run(api))["id"]
+    fid = await finding(api, rid)
+    async with api[1].begin() as conn:
+        await conn.execute(update(CheckSet).values(snapshot=None))
+    rows = (await api[0].get(f"/runs/{rid}/findings")).json()
+    assert len(rows) == 15 and rows[0]["title"] != "G1" and rows[0]["source"] == "AASB S2"
+    response = await api[0].post(
+        f"/findings/{fid}/reviews",
+        json={
+            "decision": "change",
+            "new_status": "partial_evidence",
+            "version": 1,
+            "note": "Verified original report",
+        },
+    )
+    assert response.status_code == 200 and response.json()["status"] == "partial_evidence"
+
+
+async def test_legacy_element_without_matching_snapshot_is_never_relabelled(api, monkeypatch):
     from sqlalchemy import select
 
+    from cda.checks.loader import default_check_set
     from cda.db.models import CheckSet, FindingElement
 
     rid = (await run(api))["id"]
@@ -132,11 +154,23 @@ async def test_legacy_element_without_snapshot_is_never_relabelled(api):
                 finding_id=fid, element_id="G1.1", required=True, answer="present"
             )
         )
+    changed = default_check_set().model_copy(update={"sha256": "f" * 64})
+    monkeypatch.setattr("cda.agent.store.default_check_set", lambda: changed)
     detail = (await api[0].get(f"/findings/{fid}")).json()
     assert detail["elements"][0]["text"] == "G1.1"
     assert detail["elements"][0]["answer"] == "present"
     rows = (await api[0].get(f"/runs/{rid}/findings")).json()
     assert rows[0]["title"] == "G1" and not rows[0]["source"]
+    response = await api[0].post(
+        f"/findings/{fid}/reviews",
+        json={
+            "decision": "change",
+            "new_status": "partial_evidence",
+            "version": 1,
+            "note": "Verified original report",
+        },
+    )
+    assert response.status_code == 409 and response.json()["error"] == "check_set_unavailable"
 
 
 async def test_element_detail_rows_and_exports(api):

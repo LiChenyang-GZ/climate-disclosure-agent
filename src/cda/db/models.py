@@ -394,7 +394,7 @@ class Finding(Base):
     review_reasons: Mapped[list[str]] = mapped_column(
         JSONB(), server_default=sql_text("'[]'::jsonb")
     )
-    raw_answers: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB(none_as_null=True))
+    raw_answers: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     proposed_status: Mapped[ProposedStatus | None] = mapped_column(Text(), nullable=True)
     steps: Mapped[int] = mapped_column(Integer(), nullable=False)
     tokens_in: Mapped[int] = mapped_column(Integer(), nullable=False, server_default=sql_text("0"))
