@@ -451,6 +451,14 @@ async def test_reasoning_effort_from_model_config(harness, key, expected):
     assert requests[0].get("reasoning") == ({"effort": expected} if expected else None)
 
 
+async def test_truncation_with_tool_call(harness):
+    body = reply(tool=True)
+    body.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    client, _, _ = harness([(200, {}, body)])
+    result = await client.complete(messages=MESSAGES, tools=TOOLS, model_key="sol")
+    assert result.message.tool_calls and result.finish_reason == "max_output_tokens"
+
+
 async def test_incomplete(harness):
     body = reply()
     body.update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})

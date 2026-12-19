@@ -20,6 +20,8 @@ from sqlalchemy import (
     Numeric,
     Text,
     UniqueConstraint,
+    func,
+    select,
 )
 from sqlalchemy import (
     text as sql_text,
@@ -27,6 +29,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, declared_attr, mapped_column
+from sqlalchemy.sql import ColumnElement
 
 from cda.db.enums import (
     CONFIDENCES,
@@ -275,6 +278,7 @@ class CheckSet(Base):
 
     version: Mapped[str] = mapped_column(Text(), nullable=False, primary_key=True)
     yaml_sha256: Mapped[str] = mapped_column(CHAR(64), nullable=False)
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=sql_text("now()")
     )
@@ -387,6 +391,10 @@ class Finding(Base):
         Boolean(), nullable=False, server_default=sql_text("false")
     )
     needs_review_reason: Mapped[str | None] = mapped_column(Text(), nullable=True)
+    review_reasons: Mapped[list[str]] = mapped_column(
+        JSONB(), server_default=sql_text("'[]'::jsonb")
+    )
+    raw_answers: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
     proposed_status: Mapped[ProposedStatus | None] = mapped_column(Text(), nullable=True)
     steps: Mapped[int] = mapped_column(Integer(), nullable=False)
     tokens_in: Mapped[int] = mapped_column(Integer(), nullable=False, server_default=sql_text("0"))
@@ -430,6 +438,8 @@ class FindingElement(Base):
         PGUUID(as_uuid=True), ForeignKey("findings.id", ondelete="CASCADE")
     )
     element_id: Mapped[str] = mapped_column(Text())
+    question_key: Mapped[str] = mapped_column(Text(), server_default="main")
+    object_id: Mapped[str] = mapped_column(Text(), server_default="single")
     required: Mapped[bool] = mapped_column(Boolean())
     answer: Mapped[ElementAnswerValue] = mapped_column(Text())
     relief_id: Mapped[str | None] = mapped_column(Text())
@@ -440,7 +450,7 @@ class FindingElement(Base):
             _allowed_values("answer", ELEMENT_ANSWERS), name="ck_finding_elements_answer"
         ),
         UniqueConstraint(
-            "finding_id", "element_id", name="uq_finding_elements_finding_id_element_id"
+            "finding_id", "element_id", "question_key", "object_id", name="uq_finding_question"
         ),
         Index("ix_finding_elements_finding_id", "finding_id"),
     )
@@ -463,6 +473,9 @@ class Evidence(Base):
     )
     quote: Mapped[str] = mapped_column(Text(), nullable=False)
     element_id: Mapped[str | None] = mapped_column(Text())
+    finding_element_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("finding_elements.id", ondelete="CASCADE")
+    )
     role: Mapped[EvidenceRole] = mapped_column(Text(), nullable=False)
     verified: Mapped[bool] = mapped_column(
         Boolean(), nullable=False, server_default=sql_text("false")
@@ -568,6 +581,14 @@ class Review(Base):
         Index("ix_reviews_finding_id", "finding_id"),
         Index("ix_reviews_reviewer_id", "reviewer_id"),
     )
+
+
+def pending_review() -> ColumnElement[bool]:
+    """One gate for graph interrupts, queue claims and last-review notifications."""
+    reviewed = select(Review.id).where(Review.finding_id == Finding.id).correlate(Finding).exists()
+    return (
+        (Finding.status == "needs_review") | (func.jsonb_array_length(Finding.review_reasons) > 0)
+    ) & ~reviewed
 
 
 class LLMCall(Base):

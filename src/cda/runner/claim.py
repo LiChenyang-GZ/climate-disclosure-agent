@@ -6,7 +6,7 @@ from uuid import UUID
 from sqlalchemy import and_, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from cda.db.models import Finding, Review, Run
+from cda.db.models import Finding, Run, pending_review
 
 # Stable signed bigint shared by every worker; transaction scoped.
 _CLAIM_LOCK = 0x4344415F434C4149
@@ -22,8 +22,7 @@ async def claim_next(engine: AsyncEngine, worker_id: str, lease_seconds: int) ->
             select(Finding.id)
             .where(
                 Finding.run_id == Run.id,
-                Finding.status == "needs_review",
-                ~select(Review.id).where(Review.finding_id == Finding.id).exists(),
+                pending_review(),
             )
             .exists()
         )

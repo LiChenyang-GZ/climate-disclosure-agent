@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from sqlalchemy.sql import Select
 
 from cda.agent.run_settings import RunSettings
+from cda.agent.store import pin_rules, run_rules
 from cda.api.errors import APIError, run_errors
 from cda.checks.loader import default_check_set
 from cda.db.models import (
@@ -100,7 +101,7 @@ async def visible_finding(
     row = (await conn.execute(stmt)).mappings().first()
     if row is None:
         raise APIError(404, "not_found", "Resource not found")
-    return dict(row)
+    return {k: v for k, v in row.items() if k != "raw_answers"}
 
 
 async def audit(
@@ -483,9 +484,17 @@ async def create_run(
     checks = default_check_set()
     await conn.execute(
         pg_insert(CheckSet)
-        .values(version=checks.version, yaml_sha256=checks.sha256)
+        .values(
+            version=checks.version,
+            yaml_sha256=checks.sha256,
+            snapshot=checks.model_dump(mode="json"),
+        )
         .on_conflict_do_nothing(index_elements=["version"])
     )
+    if not await pin_rules(conn, checks):
+        raise APIError(
+            409, "check_set_changed", "This check set version already has different rules"
+        )
     row = (
         (
             await conn.execute(
@@ -495,7 +504,7 @@ async def create_run(
                     skipped_documents=skipped,
                     status="queued",
                     check_set_version=checks.version,
-                    prompt_sha256=run_prompt_sha256(body.method),
+                    prompt_sha256=run_prompt_sha256(body.method, checks),
                     created_by=actor["id"],
                     idempotency_key=idempotency_key,
                     # D87: a queued run already says what it will run with.
@@ -611,22 +620,34 @@ async def finding_rows(
     evidence_count = (
         select(func.count())
         .select_from(Evidence)
-        .where(Evidence.finding_id == Finding.id)
+        .where(
+            Evidence.finding_id == Finding.id,
+            Finding.raw_answers.is_(None) | Evidence.verified,
+        )
         .correlate(Finding)
         .scalar_subquery()
     )
     applicable = FindingElement.required & (FindingElement.answer != "not_applicable")
     met = FindingElement.answer.in_(("present", "relief"))
-    # No group for older findings, so the outer join returns NULL for both counts.
-    counts = (
+    # Count each ID once. No applicable questions excludes the ID from the denominator.
+    per_id = (
         select(
             FindingElement.finding_id,
-            func.count().filter(applicable & met).label("elements_met"),
-            func.count().filter(applicable).label("elements_required"),
+            func.bool_or(applicable).label("applicable"),
+            func.bool_and(~applicable | met).label("met"),
         )
         .join(Finding, Finding.id == FindingElement.finding_id)
         .where(Finding.run_id == rid)
-        .group_by(FindingElement.finding_id)
+        .group_by(FindingElement.finding_id, FindingElement.element_id)
+        .subquery()
+    )
+    counts = (
+        select(
+            per_id.c.finding_id,
+            func.count().filter(per_id.c.applicable & per_id.c.met).label("elements_met"),
+            func.count().filter(per_id.c.applicable).label("elements_required"),
+        )
+        .group_by(per_id.c.finding_id)
         .subquery()
     )
     reviewed = select(Review.id).where(Review.finding_id == Finding.id).correlate(Finding).exists()
@@ -652,20 +673,26 @@ async def finding_rows(
         .all()
     )
     by_check = {row["check_id"]: dict(row) for row in rows}
-    result = []
-    selected = set(run["check_ids"]) if run["check_ids"] else None
-    for check in default_check_set().checks:
-        # U4: a run over a subset of checks reports only those checks.
-        if selected is not None and check.id not in selected:
+    result: list[dict[str, Any]] = []
+    rules = await run_rules(conn, rid)
+    catalogue = {c.id: c for c in rules.checks} if rules else {}
+    selected = run["check_ids"]
+    ids = list(catalogue) or selected or sorted(by_check)
+    for cid in ids:
+        if selected and cid not in selected:
             continue
-        row = by_check.get(check.id)
+        check = catalogue.get(cid)
+        title = check.title if check else cid
+        source = check.source.standard if check else ""
+        row = by_check.get(cid)
         if row is None:
             result.append(
                 {
                     "id": None,
-                    "check_id": check.id,
-                    "title": check.title,
-                    "source": check.source.standard,
+                    "check_id": cid,
+                    "title": title,
+                    "source": source,
+                    "review_reasons": [],
                     "status": "not_checked",
                     "confidence": None,
                     "needs_review_reason": None,
@@ -679,8 +706,9 @@ async def finding_rows(
                 }
             )
         else:
-            row["title"] = check.title
-            row["source"] = check.source.standard
+            row.pop("raw_answers")
+            row["title"] = title
+            row["source"] = source
             row["review_state"] = "reviewed" if row.pop("reviewed") else "none"
             result.append(row)
     return result
@@ -738,31 +766,71 @@ async def finding_detail(conn: AsyncConnection, actor: dict[str, Any], fid: UUID
     stored = (
         (
             await conn.execute(
-                select(FindingElement)
+                select(FindingElement, Finding.raw_answers.is_not(None).label("question_format"))
+                .join(Finding, Finding.id == FindingElement.finding_id)
                 .where(FindingElement.finding_id == fid)
-                .order_by(FindingElement.element_id)
+                .order_by(
+                    FindingElement.element_id, FindingElement.question_key, FindingElement.object_id
+                )
             )
         )
         .mappings()
         .all()
     )
-    elements = []
+    groups: dict[str, dict[str, Any]] = {}
     if stored:
-        specs = {e.id: e for e in default_check_set().get(row["check_id"]).elements}
+        rules = await run_rules(conn, row["run_id"])
+        specs = {e.id: e for e in rules.get(row["check_id"]).elements} if rules else {}
         for item in stored:
-            spec = specs[item["element_id"]]
-            elements.append(
+            eid = item["element_id"]
+            spec = specs.get(eid)
+            group = groups.setdefault(
+                eid,
                 {
-                    "id": spec.id,
-                    "text": spec.text,
+                    "id": eid,
+                    "text": spec.text if spec else eid,
                     "required": item["required"],
-                    "precondition": spec.precondition,
-                    "answer": item["answer"],
-                    "relief_id": item["relief_id"],
-                    "note": item["note"],
-                    "evidence": [card for card in cards if card["element_id"] == spec.id],
-                }
+                    "precondition": spec.precondition if spec else None,
+                },
             )
+            answer = {k: item[k] for k in ("answer", "relief_id", "note")}
+            answer["evidence"] = [
+                card
+                for card in cards
+                if card["finding_element_id"] == item["id"]
+                or (
+                    not item["question_format"]
+                    and card["finding_element_id"] is None
+                    and card["element_id"] == eid
+                )
+            ]
+            if item["question_format"]:
+                q = item["question_key"]
+                texts = (
+                    {question.key: question.text for question in spec.questions or ()}
+                    if spec
+                    else {}
+                )
+                group.setdefault("questions", []).append(
+                    {
+                        "question_key": q,
+                        "text": texts.get(q, q),
+                        "object_id": item["object_id"],
+                        **answer,
+                    }
+                )
+            else:
+                group.update(answer)
+        for eid, group in groups.items():
+            spec = specs.get(eid)
+            if "questions" in group and spec and spec.questions:
+                order = {q.key: i for i, q in enumerate(spec.questions)}
+                group["questions"].sort(
+                    key=lambda item: order.get(item["question_key"], len(order))
+                )
+    if stored and stored[0]["question_format"]:
+        # Rejected quotations remain visible only under the question that cited them.
+        cards = [card for card in cards if card["verified"]]
     facts = (
         (
             await conn.execute(
@@ -854,7 +922,7 @@ async def finding_detail(conn: AsyncConnection, actor: dict[str, Any], fid: UUID
     return {
         **row,
         "evidence": cards,
-        "elements": elements,
+        "elements": list(groups.values()),
         "facts": [dict(f) for f in facts],
         "inconsistencies": related,
         "reviews": [

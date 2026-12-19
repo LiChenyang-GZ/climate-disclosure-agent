@@ -2,9 +2,9 @@
 
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
-from cda.agent.finding import FactArgs, SubmitFinding
+from cda.agent.finding import FactArgs, SubmitFinding, SubmitQuestions
 from cda.db.enums import ElementAnswerValue
 from cda.llm.types import Message, ToolCall
 from cda.tools.context import ToolContext
@@ -20,6 +20,9 @@ class ElementResult:
     relief_id: str | None
     note: str | None
     evidence: list[EvidenceCheck]
+    question_key: str = "main"
+    object_id: str = "single"
+    rejected_evidence: list[EvidenceCheck] = field(default_factory=list)
 
 
 @dataclass
@@ -40,6 +43,8 @@ class WorkerResult:
     # D88: the model's own status when code overrides it.
     proposed_status: str | None = None
     elements: list[ElementResult] = field(default_factory=list)
+    review_reasons: list[str] = field(default_factory=list)
+    raw_answers: dict[str, Any] | None = None
 
 
 @dataclass
@@ -59,6 +64,8 @@ class WorkerState:
     call: ToolCall | None = None
     tool_result: ToolResult | None = None
     submission: SubmitFinding | None = None
+    questions: SubmitQuestions | None = None
+    truncated: bool = False
     # Why the last output was rejected; stored as the rationale of an error finding.
     error_detail: str | None = None
     evidence: list[EvidenceCheck] = field(default_factory=list)

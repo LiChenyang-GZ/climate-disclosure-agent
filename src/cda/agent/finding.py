@@ -1,13 +1,16 @@
 """Strict submission schema and check-specific rules."""
 
+from collections.abc import Iterator
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 
+from cda.checks.assessment import Answer, Inventory, Key
 from cda.checks.models import Check, Element
 from cda.db.enums import ElementAnswerValue, ProposedStatus
-from cda.verify.evidence import EvidenceItem
+from cda.llm.types import ToolSpec
+from cda.verify.evidence import EvidenceCheck, EvidenceItem
 
 
 class Args(BaseModel):
@@ -67,6 +70,119 @@ class FactArgs(Args):
     def uuid_string(cls, value: str) -> str:
         UUID(value)
         return value
+
+
+class Citation(Args):
+    id: int = Field(strict=True)
+    unit_id: str
+    quote: str
+    role: Literal["supports", "side_a", "side_b"]
+
+
+class QuestionAnswer(Args):
+    id: str
+    question: str
+    answer: ElementAnswerValue
+    refs: list[int]
+    relief_id: str | None
+    note: str | None = Field(max_length=500)
+
+
+class ObjectAnswers(Args):
+    object_id: str
+    answers: list[QuestionAnswer]
+
+
+class SubmitQuestions(Args):
+    """D99. Validate links per question, independently of the proposed status."""
+
+    status: ProposedStatus
+    rationale: str = Field(min_length=1, max_length=2000)
+    objects: list[ObjectAnswers]
+    evidence: list[Citation]
+    facts: list[FactArgs] = Field(max_length=20)
+
+    @field_validator("evidence", mode="before")
+    @classmethod
+    def unique_citations(cls, value: object) -> object:
+        # A malformed entry still makes its id ambiguous if another entry uses it.
+        if not isinstance(value, list):
+            return value
+        by_id: dict[int, Citation | None] = {}
+        for item in value:
+            ref = item.get("id") if isinstance(item, dict) else getattr(item, "id", None)
+            if type(ref) is not int:
+                continue
+            try:
+                by_id[ref] = None if ref in by_id else Citation.model_validate(item)
+            except ValidationError:
+                by_id[ref] = None
+        return [citation for citation in by_id.values() if citation is not None]
+
+    def citations(self) -> dict[str, EvidenceItem]:
+        items = {}
+        for e in self.evidence:
+            if not e.quote.strip():
+                continue
+            try:
+                uid = UUID(e.unit_id)
+            except ValueError:
+                continue
+            items[str(e.id)] = EvidenceItem(uid, e.quote, e.role)
+        return items
+
+    def inventories(
+        self,
+        check: Check,
+        known: dict[str, Inventory] | None,
+        verified: dict[str, EvidenceCheck],
+    ) -> dict[str, Inventory]:
+        """Keep named objects even when no answer is submitted for them.
+
+        A model can add a lead but cannot certify completeness or an empty roster.
+        Infer group membership only where there is one possible dynamic group.
+        """
+        result = dict(known or {})
+        for group, inv in result.items():
+            if inv.none_basis:
+                ref = f"inventory:{group}"
+                result[group] = (
+                    Inventory((), True, ref) if ref in verified else Inventory(inv.objects)
+                )
+        groups = {q.per for e in check.elements for q in e.questions or () if q.per}
+        if len(groups) == 1:
+            group = next(iter(groups))
+            inventory = result.get(group, Inventory(()))
+            named = {
+                o.object_id
+                for o in self.objects
+                if o.object_id.strip() and o.object_id not in ("*", "single")
+            }
+            if named.difference(inventory.objects):
+                result[group] = Inventory(tuple(sorted(named.union(inventory.objects))))
+        return result
+
+    def keyed_answers(self) -> Iterator[tuple[Key, QuestionAnswer]]:
+        for group in self.objects:
+            for a in group.answers:
+                yield Key(a.id, a.question, group.object_id), a
+
+    def answers(self, verified: dict[str, EvidenceCheck]) -> list[Answer]:
+        rows = []
+        for key, a in self.keyed_answers():
+            requested = {str(ref) for ref in a.refs}
+            refs = tuple(sorted(requested.intersection(verified)))
+            if len(a.refs) > 5 or len(refs) != len(requested):
+                reason = "citation_limit" if len(a.refs) > 5 else "quote_verification_failed"
+                rows.append(Answer(key, "unclear", refs, reason))
+            else:
+                rows.append(Answer(key, a.answer, refs, a.note, a.relief_id))
+        return rows
+
+
+def submission_tool(check: Check) -> ToolSpec:
+    schema = SubmitQuestions if check.elements and check.elements[0].questions else SubmitFinding
+    return ToolSpec("submit_finding", "Submit the finding for this check.", schema)
 
 
 class SubmitFinding(Args):
