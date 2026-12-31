@@ -225,6 +225,12 @@ async def test_no_tools_and_lite_thinking(harness):
     assert result.finish_reason == "completed"
 
 
+async def test_truncation_with_tool_call(harness):
+    client, _, _ = harness([(200, {}, reply(calls=1, finish="MAX_TOKENS"))])
+    result = await client.complete(messages=MESSAGES, tools=TOOLS, model_key="flash")
+    assert result.message.tool_calls and result.finish_reason == "max_output_tokens"
+
+
 async def test_response_mapping(harness):
     client, _, _ = harness([(200, {}, reply(calls=2, text="Let me look"))])
     result = await client.complete(messages=MESSAGES, tools=TOOLS, model_key="flash")

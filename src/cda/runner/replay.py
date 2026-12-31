@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 from cda.agent.checkpoint import open_checkpointer
 from cda.agent.hooks import Comparer, noop_comparer
 from cda.agent.run_graph import RunDeps, run_run
+from cda.agent.store import pin_rules
 from cda.checks.loader import load_check_set
 from cda.db.models import Finding, LLMCall, Run
 from cda.db.session import make_engine
@@ -89,8 +90,12 @@ async def replay_run(
         )
         if not recorded:
             raise ReplayRefused("no recorded responses")
-        expected_hash = run_prompt_sha256(source.method)
-        if source.check_set_version != cs.version or source.prompt_sha256 != expected_hash:
+        expected_hash = run_prompt_sha256(source.method, cs)
+        if (
+            source.check_set_version != cs.version
+            or source.prompt_sha256 != expected_hash
+            or not await pin_rules(conn, cs)
+        ):
             raise ReplayRefused("recorded with a different check set / prompts")
         llm = await ReplayLLM.from_run(conn, source_id)
         new_id: UUID = (

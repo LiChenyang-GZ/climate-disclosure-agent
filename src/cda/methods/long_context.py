@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 from uuid import UUID
 
-from cda.agent.finding import SubmitFinding
+from cda.agent.finding import submission_tool
 from cda.agent.prompts import render_lc
 from cda.agent.state import WorkerResult, WorkerState
 from cda.agent.worker_graph import WorkerDeps, _finish
@@ -12,7 +12,7 @@ from cda.checks.models import Check, CheckSet
 from cda.db.models import Document, Unit
 from cda.llm.calls import record_call
 from cda.llm.cost import estimate_tokens
-from cda.llm.types import Message, ToolSpec
+from cda.llm.types import Message
 from cda.methods.retrieval import RetrievalError, _data
 from cda.methods.single_call import run_single_call
 from cda.tools.context import ToolContext
@@ -133,7 +133,7 @@ async def run_long_context(
 
     system, pack_text, check_text = render_lc(check, pack.text)
     messages = [Message("system", system), Message("user", pack_text), Message("user", check_text)]
-    tools = [ToolSpec("submit_finding", "Submit the finding for this check.", SubmitFinding)]
+    tools = [submission_tool(check)]
     if estimate_tokens(messages, tools) > max_prompt_tokens:
         return finish("error", "context_too_large")
     return await run_single_call(
@@ -141,7 +141,11 @@ async def run_long_context(
         check,
         messages,
         context_ids={str(uid) for uid in pack.aliases.values()},
-        search_complete=True,
+        search_complete=not (check.elements and check.elements[0].questions)
+        or (
+            pack.parts <= {str(unit["part_id"]) for unit in pack.units}
+            and (scope == "pack" or not check.cross_document)
+        ),
         aliases=pack.aliases,
         verifier=verify_evidence,
         recorder=record_call,

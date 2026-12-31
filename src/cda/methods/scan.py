@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 from cda.agent.prompts import _read, prompt_sha256
 from cda.agent.state import WorkerResult
 from cda.agent.worker_graph import WorkerDeps
-from cda.checks.models import Check
+from cda.checks.models import Check, CheckSet
 from cda.db.models import Document, Unit
 from cda.llm.calls import record_call
 from cda.llm.client import parse_tool_call
@@ -43,8 +43,8 @@ def scan_prompt_sha256(directory: Path | None = None) -> str:
     ).hexdigest()
 
 
-def run_prompt_sha256(method: str) -> str:
-    return scan_prompt_sha256() if method == "S" else prompt_sha256()
+def run_prompt_sha256(method: str, checks: CheckSet | None = None) -> str:
+    return scan_prompt_sha256() if method == "S" else prompt_sha256(checks=checks)
 
 
 @cache

@@ -2,6 +2,7 @@
 
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Literal, TypedDict
@@ -12,12 +13,13 @@ from langgraph.graph.state import CompiledStateGraph
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from cda.agent.budget import Budget
-from cda.agent.finding import SubmitFinding
+from cda.agent.finding import SubmitFinding, SubmitQuestions, submission_tool
 from cda.agent.history import shorten_history, unit_ids_of, units_already_read
 from cda.agent.hooks import EventSink, noop_sink
 from cda.agent.nosevidence import accept
 from cda.agent.prompts import render
 from cda.agent.state import ElementResult, WorkerResult, WorkerState
+from cda.checks.assessment import Inventory, Key, assess
 from cda.checks.models import Check, CheckSet, element_status, normalise_query
 from cda.indexing.embed import Embedder
 from cda.llm.calls import record_call
@@ -33,7 +35,7 @@ from cda.llm.types import (
 )
 from cda.tools.context import ToolContext
 from cda.tools.registry import run_tool, tools_for
-from cda.verify.evidence import verify_evidence
+from cda.verify.evidence import EvidenceCheck, EvidenceItem, verify_evidence
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +55,9 @@ class WorkerDeps:
     budget: Budget
     emit: EventSink = noop_sink
     lc_pack: Any = None
+    # Independent, post-submission coverage. Never put these objects in a prompt.
+    inventories: dict[str, Inventory] | None = None
+    inventory_bases: dict[tuple[str, str], EvidenceCheck] | None = None
     step_cap: int = 20  # D15
     token_cap: int = 300_000  # D79
     max_output_tokens: int = 2000
@@ -114,8 +119,115 @@ def _finish(
         cost_usd=s.cost,
         proposed_status=f.status if f and status != f.status else None,
         elements=elements,
+        review_reasons=[reason]
+        if reason and status == "needs_review" and check.elements and check.elements[0].questions
+        else [],
     )
     s.route = END
+
+
+async def finish_questions(
+    s: WorkerState,
+    deps: WorkerDeps,
+    check: Check,
+    *,
+    verifier: Callable[..., Awaitable[list[EvidenceCheck]]],
+    search_complete: bool,
+    context_ids: set[str] | None = None,
+) -> WorkerResult:
+    """One post-submission boundary for A/C and B/LC. Only verified links reach assess."""
+    submission = s.questions
+    assert submission is not None and s.call is not None
+    items = submission.citations()
+    model_refs = set(items)
+    # An inventory source belongs to its group, independent of model numbering.
+    # Recheck the passage under the same pack, user and context as other citations.
+    for group, inventory in (deps.inventories or {}).items():
+        if inventory.complete and not inventory.objects and inventory.none_basis:
+            basis = (deps.inventory_bases or {}).get((group, inventory.none_basis))
+            if basis and basis.ok:
+                items[f"inventory:{group}"] = EvidenceItem(basis.unit_id, basis.quote, "supports")
+    if context_ids is not None:
+        items = {k: v for k, v in items.items() if str(v.unit_id) in context_ids}
+    checks = await verifier(
+        deps.conn,
+        user_id=deps.user_id,
+        pack_id=deps.pack_id,
+        items=list(items.values()),
+        timeout_s=deps.tool_timeout_s,
+    )
+    visible = {
+        ref: e
+        for ref, e in zip(items, checks, strict=True)
+        if e.document_id is not None
+        and e.document_id not in deps.excluded_documents
+        and e.reason != "unit_not_found"
+        and not (context_ids is not None and e.spans_next)
+    }
+    verified = {ref: e for ref, e in visible.items() if e.ok}
+    rejected: dict[Key, dict[str, EvidenceCheck]] = {}
+    for key, answer in submission.keyed_answers():
+        for number in answer.refs:
+            ref = str(number)
+            if ref in visible and ref not in verified:
+                rejected.setdefault(key, {})[ref] = visible[ref]
+    reasons = []
+    if s.truncated:
+        reasons.append("output_truncated")
+    if s.forced:
+        reasons.append("cap_hit")
+    result = assess(
+        check,
+        submission.answers(verified),
+        search_complete=search_complete,
+        inventories=submission.inventories(check, deps.inventories, verified),
+        review_reasons=reasons,
+    )
+    required = {e.id for e in check.elements if e.required}
+    elements = [
+        ElementResult(
+            k.element_id,
+            k.element_id in required,
+            a.answer,
+            a.relief_id,
+            a.reason,
+            [verified[ref] for ref in a.evidence],
+            k.question,
+            k.object_id,
+            rejected_evidence=list(rejected.get(k, {}).values()),
+        )
+        for k, a in result.answers.items()
+    ]
+    linked = {ref for a in result.answers.values() for ref in a.evidence}
+    top = [
+        e
+        for ref, e in verified.items()
+        if ref in model_refs and (ref not in linked or e.role != "supports")
+    ]
+    units = {e.unit_id for ref, e in verified.items() if ref in model_refs}
+    names = {spec.name for spec in check.facts}
+    pending = list(result.review_reasons)
+    s.result = WorkerResult(
+        check_id=check.id,
+        status=result.status,
+        confidence="high" if verified and search_complete and not pending else "low",
+        rationale=submission.rationale,
+        missing_aspects=[str(k) for k in result.missing],
+        relief_applied=any(e.required and e.answer == "relief" for e in elements),
+        needs_review_reason=pending[0] if pending else None,
+        review_reasons=pending,
+        proposed_status=submission.status if submission.status != result.status else None,
+        evidence=top,
+        elements=elements,
+        facts=[f for f in submission.facts if f.name in names and UUID(f.unit_id) in units],
+        raw_answers=json.loads(s.call.arguments),
+        steps=s.step,
+        tokens_in=s.tokens_in,
+        tokens_out=s.tokens_out,
+        cost_usd=s.cost,
+    )
+    s.route = END
+    return s.result
 
 
 def _decide(s: WorkerState, check: Check, *, search_complete: bool, parts_covered: bool) -> None:
@@ -171,7 +283,7 @@ def build_graph(
     deps: WorkerDeps, check: Check, check_set: CheckSet
 ) -> CompiledStateGraph[GraphState, None, GraphState, GraphState]:
     tools = [ToolSpec(t.name, t.description, t.args_model) for t in tools_for(deps.method)]
-    tools.append(ToolSpec("submit_finding", "Submit the finding for this check.", SubmitFinding))
+    tools.append(submission_tool(check))
     system, user = render(check, check_set.min_searches_for(check.id))
 
     async def build_prompt(state: GraphState) -> GraphState:
@@ -256,6 +368,17 @@ def build_graph(
             cost=actual,
         )
         s.history.append(response.message)
+        s.truncated = tools[-1].args_model is SubmitQuestions and response.finish_reason in {
+            "max_output_tokens",
+            "length",
+            "incomplete",
+        }
+        if s.truncated and (
+            len(response.message.tool_calls) != 1
+            or response.message.tool_calls[0].name != "submit_finding"
+        ):
+            _finish(s, check, "needs_review", "output_truncated")
+            return state
         if len(response.message.tool_calls) != 1:
             names = ", ".join(c.name[:100] for c in response.message.tool_calls) or "none"
             _retry(
@@ -355,10 +478,17 @@ def build_graph(
         assert s.call is not None
         try:
             parsed = parse_tool_call(s.call, tools)
+            if isinstance(parsed, SubmitQuestions):
+                s.questions = parsed
+                s.route = "verify"
+                return state
             assert isinstance(parsed, SubmitFinding)
             parsed.drop_uncited_facts()
             parsed.check_rules(check)
         except (ToolArgsError, ValueError) as exc:
+            if s.truncated:
+                _finish(s, check, "needs_review", "output_truncated")
+                return state
             _retry(s, check, str(exc), detail=f"submit_finding rejected: {exc}")
             return state
         s.submission = parsed
@@ -367,6 +497,17 @@ def build_graph(
 
     async def verify(state: GraphState) -> GraphState:
         s = state["worker"]
+        if s.questions is not None:
+            await finish_questions(
+                s,
+                deps,
+                check,
+                verifier=verify_evidence,
+                search_complete=accept(
+                    s.context.coverage, check_set.min_searches_for(check.id), set(s.parts)
+                ),
+            )
+            return state
         assert s.submission is not None
         s.evidence = await verify_evidence(
             deps.conn,
