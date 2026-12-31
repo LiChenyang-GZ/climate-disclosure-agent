@@ -276,9 +276,13 @@ async def test_element_migration(db, rows, case):
 
         migration = import_module("cda.db.migrations.versions.0015_finding_elements")
         assert migration.down_revision == "0014_method_s"
+        questions = import_module("cda.db.migrations.versions.0016_questions")
+        assert questions.down_revision == migration.revision
         with Operations.context(MigrationContext.configure(connection)):
+            questions.downgrade()
             migration.downgrade()
             migration.upgrade()
+            questions.upgrade()
 
     if case == "roundtrip":
         await db.run_sync(roundtrip)
@@ -292,6 +296,23 @@ async def test_element_migration(db, rows, case):
         ),
         rows,
     )
+    if case == "roundtrip":
+        await db.execute(
+            text(
+                "INSERT INTO finding_elements(finding_id,element_id,question_key,object_id,required,answer) "
+                "VALUES (:finding,'G1.1','frequency','board',true,'absent'), "
+                "(:finding,'G1.1','frequency','committee',true,'unclear')"
+            ),
+            rows,
+        )
+        with pytest.raises(IntegrityError):
+            async with db.begin_nested():
+                await db.execute(
+                    text(
+                        "UPDATE evidence SET finding_element_id=gen_random_uuid() WHERE finding_id=:finding"
+                    ),
+                    rows,
+                )
     if case != "roundtrip":
         with pytest.raises(IntegrityError):
             async with db.begin_nested():

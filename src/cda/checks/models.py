@@ -56,16 +56,38 @@ class FactSpec(FrozenModel):
     description: str
 
 
+class Question(FrozenModel):
+    """One independent D99 question. Omitted 'per' means one answer for the check."""
+
+    key: str = Field(default="main", pattern=r"^[a-z][a-z0-9_]*$")
+    text: str
+    per: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$")
+    condition: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9_]*$")
+    reliefs: tuple[str, ...] = ()
+
+
 class Element(FrozenModel):
     id: str = Field(pattern=r"^[GSRMA][0-9]\.[1-9]$")
     text: str
     required: bool
     precondition: str | None = None
     reliefs: list[str] = Field(default_factory=list)
+    questions: tuple[Question, ...] | None = Field(
+        default=None, min_length=1, exclude_if=lambda value: value is None
+    )
+
+    @model_validator(mode="after")
+    def validate_questions(self) -> Self:
+        if self.questions is not None:
+            if self.precondition or self.reliefs:
+                raise ValueError("D99 conditions and reliefs belong to individual questions")
+            if len({q.key for q in self.questions}) != len(self.questions):
+                raise ValueError(f"Duplicate question key in {self.id}")
+        return self
 
 
 def element_status(answers: Iterable[tuple[bool, str]]) -> str:
-    """Apply the same decision table to submissions and reference labels."""
+    """D94 only. D99 submissions and labels use checks.assessment instead."""
     applicable = [answer for required, answer in answers if required and answer != "not_applicable"]
     if not applicable:
         return "not_applicable"
@@ -116,7 +138,10 @@ class Check(FrozenModel):
         elif self.elements:
             raise ValueError("Only present checks can have elements")
         allowed = {r.id for r in self.allowed_reliefs}
+        if any(e.questions for e in self.elements) and not all(e.questions for e in self.elements):
+            raise ValueError("D99 requires a question list for every element of the check")
         used = {r for e in self.elements for r in e.reliefs}
+        used.update(r for e in self.elements for q in e.questions or () for r in q.reliefs)
         if used != allowed:
             raise ValueError(
                 f"Element reliefs {sorted(used)} must match allowed_reliefs {sorted(allowed)}"
@@ -127,6 +152,13 @@ class Check(FrozenModel):
         """Model submissions and review changes use the same shape rules."""
         if self.shape == "present":
             if status == "not_applicable":
+                if self.elements[0].questions:
+                    return all(
+                        q.condition is not None or q.per is not None
+                        for e in self.elements
+                        if e.required
+                        for q in e.questions or ()
+                    )
                 return any(e.required and e.precondition is not None for e in self.elements)
             return status in {
                 "evidence_found",

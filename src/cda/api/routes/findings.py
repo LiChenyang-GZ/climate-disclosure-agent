@@ -5,21 +5,22 @@ from uuid import UUID
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import exists, func, insert, select, update
+from sqlalchemy import func, insert, select, update
 
+from cda.agent.store import run_rules
 from cda.api import deps
 from cda.api.deps import Actor, Conn, audit, lead
 from cda.api.errors import APIError
 from cda.api.routes.runs import wake
 from cda.api.service import finding_detail as finding_detail  # noqa: PLC0414
 from cda.api.service import finding_rows as finding_rows  # noqa: PLC0414
-from cda.checks.loader import default_check_set
 from cda.db.enums import FindingStatus
 from cda.db.models import (
     Finding,
     Pack,
     Review,
     Run,
+    pending_review,
 )
 
 router = APIRouter()
@@ -62,7 +63,12 @@ async def review(fid: UUID, body: ReviewInput, conn: Conn, actor: Actor) -> dict
             version=found["version"],
         )
     if body.new_status is not None:
-        check = default_check_set().get(found["check_id"])
+        rules = await run_rules(conn, found["run_id"])
+        if rules is None:
+            raise APIError(
+                409, "check_set_unavailable", "Cannot validate a change without the original rules"
+            )
+        check = rules.get(found["check_id"])
         if not check.allows_status(body.new_status):
             raise APIError(
                 422,
@@ -99,8 +105,7 @@ async def review(fid: UUID, body: ReviewInput, conn: Conn, actor: Actor) -> dict
                 actor["id"],
             ).where(
                 Finding.run_id == found["run_id"],
-                Finding.status == "needs_review",
-                ~exists().where(Review.finding_id == Finding.id),
+                pending_review(),
             )
         )
     ).scalar_one()

@@ -162,11 +162,9 @@ def build_tools(tools: list[ToolSpec], tool_choice: str) -> dict[str, Any]:
 
 
 def _finish_reason(candidate: types.Candidate | None, has_calls: bool) -> str:
-    if has_calls:
-        return "tool_calls"
     reason = candidate.finish_reason if candidate else None
     if reason is None or reason == types.FinishReason.STOP:
-        return "completed"
+        return "tool_calls" if has_calls else "completed"
     if reason == types.FinishReason.MAX_TOKENS:
         return "max_output_tokens"
     return str(reason.value).lower()

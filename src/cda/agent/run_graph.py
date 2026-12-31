@@ -20,11 +20,11 @@ from cda.agent.hooks import Comparer, EventSink, noop_comparer, noop_sink
 from cda.agent.run_budget import RunBudget
 from cda.agent.run_settings import RunSettings
 from cda.agent.state import WorkerResult
-from cda.agent.store import store_finding
+from cda.agent.store import pin_rules, store_finding
 from cda.agent.worker_graph import WorkerDeps, run_worker
 from cda.checks.loader import load_check_set
 from cda.db.enums import RUN_METHODS, RunStatus
-from cda.db.models import Finding, Review, Run
+from cda.db.models import Finding, Run, pending_review
 from cda.indexing.embed import Embedder
 from cda.llm.client import LLMClient
 from cda.llm.cost import ModelTable
@@ -139,9 +139,9 @@ async def run_run(engine: AsyncEngine, run_id: UUID, *, deps: RunDeps) -> RunSta
                     and (not r.check_ids or not set(r.check_ids) <= set(cs.scan_ids()))
                 )
                 else "check_set_changed"
-                if r.check_set_version != cs.version
+                if r.check_set_version != cs.version or not await pin_rules(conn, cs)
                 else "prompt_changed"
-                if r.prompt_sha256 != run_prompt_sha256(r.method)
+                if r.prompt_sha256 != run_prompt_sha256(r.method, cs)
                 else None
             )
             if error is None:
@@ -333,8 +333,7 @@ async def run_run(engine: AsyncEngine, run_id: UUID, *, deps: RunDeps) -> RunSta
                             select(Finding.check_id)
                             .where(
                                 Finding.run_id == run_id,
-                                Finding.status == "needs_review",
-                                ~select(Review.id).where(Review.finding_id == Finding.id).exists(),
+                                pending_review(),
                             )
                             .order_by(Finding.check_id)
                         )

@@ -2,7 +2,7 @@
 
 This is the source of truth for **how** the system is built. `01-requirements.md` says what it does; `03-tasks.md` says in what order it is built. If code and this file disagree, raise it in the PR — do not silently pick one.
 
-Decisions are numbered **D1–D98**. Task specs cite them by number (e.g. "follow D35, D58").
+Decisions are numbered **D1–D99**. Task specs cite them by number (e.g. "follow D35, D58").
 
 ## 1. Tech stack
 
@@ -335,8 +335,9 @@ Full reasoning (Chinese) is in the owner's notes; this is the binding summary.
 | 96 | Evaluation v2: element-level evidence location (page and unit hit) is the main metric; status agreement is secondary and always shown next to the always-found baseline; evidence-deletion test (remove an element's reference units, expect a flip to absent or unclear); failure-mode breakdown with 3–5 synthetic cases per mode; false-present and miss reported separately; verification (quote found) and validation (evidence meets the element) reported separately; a Hypothesis invariant for quote verification; a memorisation test with no report; 3 repeats with paired per-cell comparison. Test set: 2 new unseen companies labelled after the elements are frozen; if not done by 7 Jan 2027, fall back to stating in the README that the old test set was seen while definitions changed (Christy, 17 Dec) |
 | 97 | Work plan from 17 Dec 2026: Codex (`gpt-6.3-astra`, reasoning `high`, ChatGPT login and credits) writes code and tests for T35–T38 and T43; the $100 OpenAI API credit (expires 7 Jan 2027) pays for evaluation runs only; paid runs and Codex only before 20 Dec or on 5–7 Jan (Christy, 17 Dec) |
 | 98 | When old tool results are shortened (D59, T30), `read_unit` and `list_documents` results stay in full; only old search results are shortened, and the note no longer suggests reading again. The first real run of T30 (QBE, luna, 17 Dec) cut late-step prompts from about 23k to 8.5k tokens but sent 14 of 15 checks per method to the 20-step cap, with about 40 % of `read_unit` calls re-reading units already read; the larger cause, found after the first T44 run, was the shortened inventory: without the part ids the model sent invalid scopes and about half of its searches came back `bad_args` (T44) |
+| 99 | Question-level coverage and review precedence supersede D94 for the next rule version (§16.2). Existing T36 runs and keys retain D94. |
 
-## 16. Check shapes, elements, layer 2 and evaluation v2 (D93–D97)
+## 16. Check shapes, elements, layer 2 and evaluation v2 (D93–D97, D99)
 
 Decided with Christy on 17 Dec 2026 (design discussion of notes 13, 14 and 16). Built by T35 (shapes and statuses), T36 (elements), T38 (layer 2), T43 (synthetic failure-mode cases) and T37 (evaluation v2).
 
@@ -360,7 +361,15 @@ Decided with Christy on 17 Dec 2026 (design discussion of notes 13, 14 and 16). 
 - Display: `no_issue_found` "No issue found", `issue_found` "Issue found", `not_applicable` "Not applicable". Salesforce follow-ups (D85) include `issue_found`.
 - Answer keys gain `no_issue` and `issue` as expected statuses; `not_applicable` already exists (D71).
 
-### 16.2 Elements and the decision table (D94, T36)
+### 16.2 Elements and the decision table (D99, supersedes D94 for new rules)
+
+**D99 — accepted 20 Dec 2026, methodology 25.** Retain 15 checks, 60 element IDs and the five answer values. For a positive check, answer independently missing questions by (element ID, question key, object ID). The defaults are `main` and `single`. Only applicable required questions affect coverage. A method choice cannot replace a result. A negative statement answers only its specific question. An immateriality statement does not supply missing values. Apply supported exclusions and reliefs only to their specific objects and questions.
+
+- Expand the expected questions before aggregating. Preserve verified evidence, known gaps and review reasons together. Missing answers, unresolved applicability, incomplete coverage of relevant objects and insufficient search require review. A verified false condition skips only its dependent questions. Keep the existing search sufficiency definition of each method. Candidate checks run after submission, independently of model answers. A keyword hit alone is neither an object nor a submission error.
+- Preserve execution errors and unrun checks. For completed checks, confirmed A1–A3 issues or comparable unexplained T3 differences take precedence. Pending review survives either status. Otherwise, unresolved required questions give `needs_review`. With sufficient coverage use D93 for A1–A3. For positive checks, exclude inapplicable questions. All excluded gives `not_applicable`. All remaining present or supported by relief gives `evidence_found`. A mixture of supported and missing questions gives `partial_evidence`, even within one element. All missing gives `no_evidence_found`.
+- Phase 1 introduces the contract and pure decision functions only. Activate them with a new version after the submission, verification, persistence and review paths support them. Keep raw model answers separate from post-check results in evaluation. Do not reinterpret legacy data.
+
+**Historical D94 / T36 only (including check set 2026.12.3).** The following element-level aggregation and labelling rules apply only to the old format.
 - Each `present` check lists 3–6 elements in `checks.yaml`: `id` (`M3.1` …), `text`, `required: true|false`, optional `precondition`, optional `reliefs` (ids from `allowed_reliefs`). Required means "shall disclose" in AASB S2 (or the law / ASIC source cited); examples and guidance are optional. Materiality is not judged. The element list is written by Claude from the source text and reviewed by Christy. Christy reviewed it on 19 Dec 2026 and kept it strict (60 elements, only A4.2 and A4.3 optional): a `partial_evidence` status means "some listed elements were not found; a reviewer judges whether they matter", not non-compliance.
 - The worker submits one answer per element: `present` (with at least one verified quote), `absent`, `unclear`, `relief` (with a relief id and a quote), or `not_applicable` (precondition failed, with rationale). Several elements may use different reliefs (note 13, item 14).
 - Status from the answers of required elements, by code: all present or relieved → `evidence_found`; some → `partial_evidence`; none → `no_evidence_found`; all not applicable → `not_applicable`. `unclear` counts as absent for the status and is shown as "unclear". Optional elements never change the status. The model may still give its overall view, stored as `proposed_status` when it differs.

@@ -444,6 +444,34 @@ test("report shows required element counts", async ({ page }) => {
   await expect(row(page, "G1")).toContainText("4/6");
 });
 
+test("D99 counts pending issues and displays separate question answers", async ({ page }) => {
+  await openReport(page, {
+    "GET /runs/run-1": () => ({ json: FINISHED }),
+    "GET /runs/run-1/findings": () => ({
+      json: reportRows({ G1: "inconsistent", A1: {status: "issue_found", reviewed: true} })
+        .map(r => ({...r, review_reasons: r.id ? ["unreadable diagram"] : []})),
+    }),
+    "GET /findings/f-G1": () => ({json: {
+      id: "f-G1", run_id: "run-1", check_id: "G1", status: "inconsistent",
+      review_reasons: ["unreadable diagram"], missing_aspects: ["G1.4/frequency/single"],
+      elements: [{id: "G1.4", text: "Reporting", required: true, questions: [
+        {question_key: "method", object_id: "board", text: "Method", answer: "present", evidence: []},
+        {question_key: "frequency", object_id: "board", text: "Frequency", answer: "absent", evidence: []},
+      ]}],
+    }}),
+  });
+  await expect(row(page, "G1")).toContainText("Awaiting review");
+  await expect(row(page, "A1")).toContainText("Reviewed");
+  await expect(page.getByText(/Draft .1 item awaiting review/)).toBeVisible();
+  await page.goto("/findings/f-G1");
+  const table = page.getByRole("table", { name: "Elements" });
+  for (const text of ["G1.4", "board", "Method", "Present", "Frequency", "Absent"]) {
+    await expect(table).toContainText(text);
+  }
+  await expect(page.getByText("unreadable diagram")).toBeVisible();
+  await expect(page.getByText("G1.4/frequency/single")).toBeVisible();
+});
+
 test("finding shows element answers and linked quotes", async ({ page }) => {
   const card = { element_id: "M1.3", filename: "Annual.pdf", pdf_page: 8, quote: "We applied first-year relief.", link: "/packs/p/documents/d/file#page=8" };
   await mockApi(page, {
